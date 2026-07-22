@@ -159,4 +159,4 @@ npm --prefix web run build
 
 ## License
 
-gRouter is available under the [MIT License](LICENSE).
+gRouter is available under the [Apache License 2.0](LICENSE).
