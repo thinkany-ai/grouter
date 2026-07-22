@@ -9,38 +9,43 @@ import (
 // Provider adapts requests to a specific LLM provider's API format
 type Provider interface {
 	// Send sends a non-streaming request and returns an OpenAI-compatible response
-	Send(channel *model.Channel, req *ChatRequest) (*ChatResponse, error)
+	Send(provider *model.Provider, req *ChatRequest) (*ChatResponse, error)
 
-	// Stream sends a streaming request and writes SSE events to the writer
-	Stream(channel *model.Channel, req *ChatRequest, writer io.Writer, flusher func()) error
+	// Stream sends a streaming request and writes SSE events to the writer.
+	// Returns the captured token usage, if the upstream reported any.
+	Stream(provider *model.Provider, req *ChatRequest, writer io.Writer, flusher func()) (*Usage, error)
 }
 
-// GetProvider selects the adapter based on api_type, with fallback to channel type
-func GetProvider(ch *model.Channel) Provider {
+// GetProvider selects the adapter based on api_type, with fallback to provider type
+func GetProvider(p *model.Provider) Provider {
 	// api_type takes precedence
-	switch ch.APIType {
+	switch p.APIType {
 	case model.APITypeAnthropic:
 		return &AnthropicProvider{}
-	case model.APITypeOpenAI:
+	case model.APITypeOpenAI, model.APITypeOther, model.APITypeOpenAIImage:
 		// For Azure and Gemini, use their specific adapters
-		switch ch.Type {
-		case model.ChannelTypeAzure:
+		switch p.Type {
+		case model.ProviderTypeAzure:
 			return &AzureProvider{}
-		case model.ChannelTypeGemini:
+		case model.ProviderTypeGemini:
 			return &GeminiProvider{}
+		case model.ProviderTypeFal:
+			return &FalProvider{}
 		default:
 			return &OpenAIProvider{}
 		}
 	}
 
-	// Fallback by channel type (backward compat)
-	switch ch.Type {
-	case model.ChannelTypeAnthropic:
+	// Fallback by provider type (backward compat)
+	switch p.Type {
+	case model.ProviderTypeAnthropic:
 		return &AnthropicProvider{}
-	case model.ChannelTypeAzure:
+	case model.ProviderTypeAzure:
 		return &AzureProvider{}
-	case model.ChannelTypeGemini:
+	case model.ProviderTypeGemini:
 		return &GeminiProvider{}
+	case model.ProviderTypeFal:
+		return &FalProvider{}
 	default:
 		return &OpenAIProvider{}
 	}

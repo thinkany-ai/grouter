@@ -1,16 +1,28 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/json"
 	"log"
 	"math/rand"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/grouter/grouter/model"
 )
 
 func ChatCompletions(c *gin.Context) {
+	start := time.Now()
+
+	appName := c.GetHeader("X-App-Name")
+	if appName == "" {
+		appName = "Unknown"
+	}
+	apiKeyID, _ := c.Get("token_id")
+	apiKeyName, _ := c.Get("token_name")
+
 	var req ChatRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -32,73 +44,106 @@ func ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// Find enabled channels for this model
-	channels, err := model.GetEnabledChannelsForModel(req.Model)
-	if err != nil || len(channels) == 0 {
+	// Resolve the public model to its route; members carry priority/weight,
+	// the route carries selling prices, atomic models carry cost prices.
+	route, err := resolveRoute(req.Model)
+	if err != nil || routeType(route) != model.ModelTypeChat || len(route.Members) == 0 {
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": map[string]string{
-				"message": "no available channel for model: " + req.Model,
+				"message": "no available provider for model: " + req.Model,
 				"type":    "invalid_request_error",
 			},
 		})
 		return
 	}
 
-	// Group channels by priority (descending)
-	groups := groupByPriority(channels)
+	groups, memberByProvider := buildRouting(route.Members)
+
+	// Conversation affinity: the same conversation deterministically prefers
+	// the same provider so upstream prefix caches keep hitting
+	fingerprint := sessionFingerprint(c.GetHeader("X-Session-Id"), toInt(apiKeyID), &req)
 
 	var lastErr error
 
 	// Try each priority group, fallback to next on failure
 	for _, group := range groups {
-		// Shuffle within same priority by weight
-		ordered := weightedShuffle(group)
+		// Deterministic weighted order per conversation within a priority
+		ordered := stickyOrder(group, fingerprint)
 
-		for _, ch := range ordered {
-			provider := GetProvider(&ch)
+		for _, p := range ordered {
+			provider := GetProvider(&p)
+			member := memberByProvider[p.ID]
+			atomic := member.ProviderModel
 
-			// Resolve the upstream model ID (handle name:id mapping)
-			upstreamModel := ch.FindUpstreamModelID(req.Model)
+			upstreamModel := atomic.UpstreamModel
 			relayReq := req
 			relayReq.Model = upstreamModel
+			relayReq.ExtraParams = parseExtraParams(atomic.ExtraParams)
 
-			log.Printf("relay: model=%s -> %s channel=%d(%s) api_type=%s priority=%d",
-				req.Model, upstreamModel, ch.ID, ch.Name, ch.APIType, ch.Priority)
+			log.Printf("relay: model=%s -> %s provider=%d(%s) api_type=%s priority=%d",
+				req.Model, upstreamModel, p.ID, p.Name, p.APIType, p.Priority)
 
 			if relayReq.Stream {
-				buf := &streamBuffer{}
-				err := provider.Stream(&ch, &relayReq, buf, func() {})
+				// True streaming: chunks pass through as they arrive. Headers
+				// are only committed on the first byte, so a provider that
+				// fails before producing output still falls back.
+				cw := &commitWriter{c: c}
+				usage, err := provider.Stream(&p, &relayReq, cw, cw.Flush)
 
 				if err != nil {
 					lastErr = err
-					log.Printf("relay: channel=%d(%s) failed: %v, trying next", ch.ID, ch.Name, err)
-					continue
+					log.Printf("relay: provider=%d(%s) failed: %v (committed=%v)", p.ID, p.Name, err, cw.committed)
+					if !cw.committed {
+						continue
+					}
+					// Output already started; the stream is broken mid-flight
+					go model.CreateCallLog(&model.CallLog{
+						Model: req.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
+						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, Stream: true,
+						DurationMs: time.Since(start).Milliseconds(),
+						Status:     "error", ErrorMessage: "stream interrupted: " + err.Error(),
+						ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
+					})
+					return
 				}
 
-				c.Header("Content-Type", "text/event-stream")
-				c.Header("Cache-Control", "no-cache")
-				c.Header("Connection", "keep-alive")
-				c.Writer.Write(buf.data)
-				c.Writer.Flush()
+				cw.Flush()
+				logCall(callLogParams{
+					req: req, upstreamModel: upstreamModel, provider: &p,
+					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+					stream: true, usage: usage, finishReason: cw.finishReason,
+					start: start, atomic: &atomic, route: route,
+				})
 				return
 			}
 
-			resp, err := provider.Send(&ch, &relayReq)
+			resp, err := provider.Send(&p, &relayReq)
 			if err != nil {
 				lastErr = err
-				log.Printf("relay: channel=%d(%s) failed: %v, trying next", ch.ID, ch.Name, err)
+				log.Printf("relay: provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
 				continue
 			}
 
 			c.JSON(http.StatusOK, resp)
+
+			finishReason := ""
+			if len(resp.Choices) > 0 && resp.Choices[0].FinishReason != nil {
+				finishReason = *resp.Choices[0].FinishReason
+			}
+			logCall(callLogParams{
+				req: req, upstreamModel: upstreamModel, provider: &p,
+				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+				stream: false, usage: resp.Usage, finishReason: finishReason,
+				start: start, atomic: &atomic, route: route,
+			})
 			return
 		}
 	}
 
-	// All channels failed
-	errMsg := "all channels failed"
+	// All providers failed
+	errMsg := "all providers failed"
 	if lastErr != nil {
-		errMsg = "all channels failed, last error: " + lastErr.Error()
+		errMsg = "all providers failed, last error: " + lastErr.Error()
 	}
 	c.JSON(http.StatusBadGateway, gin.H{
 		"error": map[string]string{
@@ -106,49 +151,222 @@ func ChatCompletions(c *gin.Context) {
 			"type":    "upstream_error",
 		},
 	})
+
+	go model.CreateCallLog(&model.CallLog{
+		Model:        req.Model,
+		AppName:      appName,
+		Stream:       req.Stream,
+		DurationMs:   time.Since(start).Milliseconds(),
+		Status:       "error",
+		ErrorMessage: errMsg,
+		ApiKeyID:     toInt(apiKeyID),
+		ApiKeyName:   toString(apiKeyName),
+	})
 }
 
-// priorityGroup holds channels at the same priority level
+// callLogParams bundles everything needed to persist a successful call's CallLog
+type callLogParams struct {
+	req           ChatRequest
+	upstreamModel string
+	provider      *model.Provider
+	apiKeyID      any
+	apiKeyName    any
+	appName       string
+	stream        bool
+	usage         *Usage
+	finishReason  string
+	start         time.Time
+	atomic        *model.ProviderModel // cost prices
+	route         *model.ModelRoute    // selling prices
+}
+
+// logCall persists a CallLog entry in the background so DB latency never
+// delays the response already written to the client.
+func logCall(p callLogParams) {
+	elapsed := time.Since(p.start)
+
+	entry := &model.CallLog{
+		Model:         p.req.Model,
+		UpstreamModel: p.upstreamModel,
+		RouteName:     realRouteName(p.route),
+		ProviderID:    p.provider.ID,
+		ProviderName:  p.provider.Name,
+		ApiKeyID:      toInt(p.apiKeyID),
+		ApiKeyName:    toString(p.apiKeyName),
+		AppName:       p.appName,
+		Stream:        p.stream,
+		FinishReason:  p.finishReason,
+		DurationMs:    elapsed.Milliseconds(),
+		Status:        "success",
+	}
+	if p.usage != nil {
+		entry.PromptTokens = p.usage.PromptTokens
+		entry.CachedTokens = p.usage.CachedPromptTokens()
+		entry.CompletionTokens = p.usage.CompletionTokens
+		entry.TotalTokens = p.usage.TotalTokens
+		// Cost comes from the atomic model's prices, charged from the route's
+		// selling prices — margin is charged minus cost.
+		if p.atomic != nil {
+			entry.InputPriceMicroUSDPerM = p.atomic.InputPriceMicroUSDPerM
+			entry.CachedInputPriceMicroUSDPerM = p.atomic.CachedInputPriceMicroUSDPerM
+			entry.OutputPriceMicroUSDPerM = p.atomic.OutputPriceMicroUSDPerM
+			entry.CostMicroUSD = tokenAmountMicroUSD(entry.PromptTokens, entry.CachedTokens, entry.CompletionTokens,
+				p.atomic.InputPriceMicroUSDPerM, p.atomic.CachedInputPriceMicroUSDPerM, p.atomic.OutputPriceMicroUSDPerM)
+		}
+		if p.route != nil {
+			entry.ChargedMicroUSD = tokenAmountMicroUSD(entry.PromptTokens, entry.CachedTokens, entry.CompletionTokens,
+				p.route.InputPriceMicroUSDPerM, p.route.CachedInputPriceMicroUSDPerM, p.route.OutputPriceMicroUSDPerM)
+		}
+	}
+	if seconds := elapsed.Seconds(); seconds > 0 {
+		entry.TokensPerSecond = float64(entry.CompletionTokens) / seconds
+	}
+
+	go model.CreateCallLog(entry)
+}
+
+func toInt(v any) int {
+	if n, ok := v.(int); ok {
+		return n
+	}
+	return 0
+}
+
+func toString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// extractStreamFinishReason scans a buffered SSE payload for the last
+// non-empty "finish_reason" across all "data: {...}" chunks.
+func extractStreamFinishReason(data []byte) string {
+	finishReason := ""
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, []byte("data: ")) {
+			continue
+		}
+		payload := bytes.TrimPrefix(line, []byte("data: "))
+		if string(payload) == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				FinishReason *string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(payload, &chunk); err != nil {
+			continue
+		}
+		if len(chunk.Choices) > 0 && chunk.Choices[0].FinishReason != nil {
+			finishReason = *chunk.Choices[0].FinishReason
+		}
+	}
+	return finishReason
+}
+
+// resolveRoute maps the caller-visible model name to the single public model
+// namespace. Atomic models are implementation details and are never directly
+// addressable through the public relay API.
+func resolveRoute(name string) (*model.ModelRoute, error) {
+	return model.GetEnabledRoute(name)
+}
+
+// routeType normalizes a route's model type; legacy empty means chat
+func routeType(r *model.ModelRoute) string {
+	if r == nil {
+		return ""
+	}
+	if r.ModelType == "" {
+		return model.ModelTypeChat
+	}
+	return r.ModelType
+}
+
+// buildRouting turns route members into priority-ordered provider groups plus
+// a provider-id lookup back to the member (for the atomic model & pricing)
+func buildRouting(members []model.ModelRouteMember) ([][]model.Provider, map[int]model.ModelRouteMember) {
+	providers := make([]model.Provider, 0, len(members))
+	memberByProvider := make(map[int]model.ModelRouteMember, len(members))
+	for _, member := range members {
+		p := member.ProviderModel.Provider
+		p.Priority, p.Weight = member.Priority, member.Weight
+		providers = append(providers, p)
+		memberByProvider[p.ID] = member
+	}
+	return groupByPriority(providers), memberByProvider
+}
+
+// parseExtraParams decodes an atomic model's extra_params JSON object;
+// invalid or empty input yields nil (no merge)
+func parseExtraParams(raw string) map[string]any {
+	if raw == "" {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// tokenAmountMicroUSD prices a token usage against per-1M-token rates.
+// Cached prompt tokens are billed at the cache-hit rate when one is
+// configured (>0), otherwise at the full input rate.
+func tokenAmountMicroUSD(promptTokens, cachedTokens, completionTokens int, inputPerM, cachedPerM, outputPerM int64) int64 {
+	if cachedPerM <= 0 {
+		cachedPerM = inputPerM
+	}
+	if cachedTokens > promptTokens {
+		cachedTokens = promptTokens
+	}
+	fresh := promptTokens - cachedTokens
+	return (int64(fresh)*inputPerM + int64(cachedTokens)*cachedPerM + int64(completionTokens)*outputPerM) / 1_000_000
+}
+
+// priorityGroup holds providers at the same priority level
 type priorityGroup struct {
-	priority int
-	channels []model.Channel
+	priority  int
+	providers []model.Provider
 }
 
-// groupByPriority groups channels by priority descending
-func groupByPriority(channels []model.Channel) [][]model.Channel {
-	m := make(map[int][]model.Channel)
-	for _, ch := range channels {
-		m[ch.Priority] = append(m[ch.Priority], ch)
+// groupByPriority groups providers by priority descending
+func groupByPriority(providers []model.Provider) [][]model.Provider {
+	m := make(map[int][]model.Provider)
+	for _, p := range providers {
+		m[p.Priority] = append(m[p.Priority], p)
 	}
 
 	priorities := make([]int, 0, len(m))
-	for p := range m {
-		priorities = append(priorities, p)
+	for pr := range m {
+		priorities = append(priorities, pr)
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(priorities)))
 
-	groups := make([][]model.Channel, len(priorities))
-	for i, p := range priorities {
-		groups[i] = m[p]
+	groups := make([][]model.Provider, len(priorities))
+	for i, pr := range priorities {
+		groups[i] = m[pr]
 	}
 	return groups
 }
 
-// weightedShuffle returns channels ordered by weighted random selection
+// weightedShuffle returns providers ordered by weighted random selection
 // Higher weight = more likely to be tried first
-func weightedShuffle(channels []model.Channel) []model.Channel {
-	if len(channels) <= 1 {
-		return channels
+func weightedShuffle(providers []model.Provider) []model.Provider {
+	if len(providers) <= 1 {
+		return providers
 	}
 
-	remaining := make([]model.Channel, len(channels))
-	copy(remaining, channels)
+	remaining := make([]model.Provider, len(providers))
+	copy(remaining, providers)
 
-	result := make([]model.Channel, 0, len(channels))
+	result := make([]model.Provider, 0, len(providers))
 	for len(remaining) > 0 {
 		totalWeight := 0
-		for _, ch := range remaining {
-			w := ch.Weight
+		for _, p := range remaining {
+			w := p.Weight
 			if w <= 0 {
 				w = 1
 			}
@@ -172,46 +390,61 @@ func weightedShuffle(channels []model.Channel) []model.Channel {
 	return result
 }
 
-// streamBuffer captures all stream output so we can detect errors
-// before committing to SSE headers
-type streamBuffer struct {
-	data []byte
+// commitWriter streams SSE bytes to the client as they arrive. Response
+// headers are written lazily on the first byte so routing can still fall
+// back to another provider while nothing has been sent. It also tracks the
+// finish_reason passing through, for the call log.
+type commitWriter struct {
+	c            *gin.Context
+	committed    bool
+	finishReason string
 }
 
-func (b *streamBuffer) Write(p []byte) (n int, err error) {
-	b.data = append(b.data, p...)
-	return len(p), nil
+func (w *commitWriter) Write(p []byte) (int, error) {
+	if !w.committed {
+		w.committed = true
+		w.c.Header("Content-Type", "text/event-stream")
+		w.c.Header("Cache-Control", "no-cache")
+		w.c.Header("Connection", "keep-alive")
+		w.c.Writer.WriteHeader(http.StatusOK)
+	}
+	if fr := extractStreamFinishReason(p); fr != "" {
+		w.finishReason = fr
+	}
+	return w.c.Writer.Write(p)
+}
+
+func (w *commitWriter) Flush() {
+	if w.committed {
+		w.c.Writer.Flush()
+	}
 }
 
 // ListModels returns available models in OpenAI format
 func ListModels(c *gin.Context) {
-	channels, err := model.GetAllChannels()
+	routes, err := model.GetAllModelRoutes()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	modelSet := make(map[string]bool)
-	var models []gin.H
-	for _, ch := range channels {
-		if ch.Status != 1 {
-			continue
+	models := []gin.H{}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
 		}
-		for _, m := range ch.Models {
-			id := model.ExtractModelID(m)
-			name := model.ExtractModelName(m)
-			if !modelSet[id] {
-				modelSet[id] = true
-				entry := gin.H{
-					"id":       id,
-					"object":   "model",
-					"owned_by": "grouter",
-				}
-				if name != id {
-					entry["name"] = name
-				}
-				models = append(models, entry)
-			}
+		seen[name] = true
+		models = append(models, gin.H{
+			"id":       name,
+			"object":   "model",
+			"owned_by": "grouter",
+		})
+	}
+
+	for _, r := range routes {
+		if r.Status == 1 && routeHasUsableMember(&r) {
+			add(r.PublicModel)
 		}
 	}
 
@@ -219,4 +452,21 @@ func ListModels(c *gin.Context) {
 		"object": "list",
 		"data":   models,
 	})
+}
+
+func routeHasUsableMember(r *model.ModelRoute) bool {
+	for _, member := range r.Members {
+		if member.Status == 1 && member.ProviderModel.Status == 1 && member.ProviderModel.Provider.Status == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// realRouteName returns the public route name used for the call.
+func realRouteName(r *model.ModelRoute) string {
+	if r == nil {
+		return ""
+	}
+	return r.PublicModel
 }

@@ -1,0 +1,188 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"github.com/grouter/grouter/model"
+)
+
+func ListProviders(c *gin.Context) {
+	providers, err := model.GetAllProviders()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	safe := make([]model.SafeProvider, len(providers))
+	for i, p := range providers {
+		safe[i] = p.Safe()
+	}
+	c.JSON(http.StatusOK, gin.H{"data": safe})
+}
+
+func GetProvider(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	p, err := model.GetProviderByID(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "provider not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": p.Safe()})
+}
+
+type CreateProviderRequest struct {
+	Name                     string   `json:"name" binding:"required"`
+	Type                     int      `json:"type" binding:"required"`
+	APIType                  string   `json:"api_type"`
+	Key                      string   `json:"key" binding:"required"`
+	BaseURL                  string   `json:"base_url"`
+	Models                   []string `json:"models"`
+	Priority                 int      `json:"priority"`
+	Weight                   int      `json:"weight"`
+	OpenRouterOrder          []string `json:"openrouter_order"`
+	OpenRouterOnly           []string `json:"openrouter_only"`
+	OpenRouterIgnore         []string `json:"openrouter_ignore"`
+	OpenRouterAllowFallbacks *bool    `json:"openrouter_allow_fallbacks"`
+}
+
+func CreateProvider(c *gin.Context) {
+	var req CreateProviderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	apiType := req.APIType
+	if apiType == "" {
+		apiType = model.APITypeOpenAI
+	}
+
+	p := &model.Provider{
+		Name:                     req.Name,
+		Type:                     req.Type,
+		APIType:                  apiType,
+		Key:                      req.Key,
+		BaseURL:                  req.BaseURL,
+		Models:                   req.Models,
+		Priority:                 req.Priority,
+		Weight:                   req.Weight,
+		OpenRouterOrder:          req.OpenRouterOrder,
+		OpenRouterOnly:           req.OpenRouterOnly,
+		OpenRouterIgnore:         req.OpenRouterIgnore,
+		OpenRouterAllowFallbacks: req.OpenRouterAllowFallbacks,
+	}
+	if err := model.CreateProvider(p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if err := model.SyncLegacyProviderModels(p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": p.Safe()})
+}
+
+type UpdateProviderRequest struct {
+	Name                     *string  `json:"name"`
+	Type                     *int     `json:"type"`
+	APIType                  *string  `json:"api_type"`
+	Key                      *string  `json:"key"`
+	BaseURL                  *string  `json:"base_url"`
+	Models                   []string `json:"models"`
+	Status                   *int     `json:"status"`
+	Priority                 *int     `json:"priority"`
+	Weight                   *int     `json:"weight"`
+	OpenRouterOrder          []string `json:"openrouter_order"`
+	OpenRouterOnly           []string `json:"openrouter_only"`
+	OpenRouterIgnore         []string `json:"openrouter_ignore"`
+	OpenRouterAllowFallbacks *bool    `json:"openrouter_allow_fallbacks"`
+}
+
+func UpdateProvider(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	p, err := model.GetProviderByID(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "provider not found"})
+		return
+	}
+
+	var req UpdateProviderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	if req.Name != nil {
+		p.Name = *req.Name
+	}
+	if req.Type != nil {
+		p.Type = *req.Type
+	}
+	if req.APIType != nil {
+		p.APIType = *req.APIType
+	}
+	if req.Key != nil {
+		p.Key = *req.Key
+	}
+	if req.BaseURL != nil {
+		p.BaseURL = *req.BaseURL
+	}
+	if req.Models != nil {
+		p.Models = req.Models
+	}
+	if req.Status != nil {
+		p.Status = *req.Status
+	}
+	if req.Priority != nil {
+		p.Priority = *req.Priority
+	}
+	if req.Weight != nil {
+		p.Weight = *req.Weight
+	}
+	if req.OpenRouterOrder != nil {
+		p.OpenRouterOrder = req.OpenRouterOrder
+	}
+	if req.OpenRouterOnly != nil {
+		p.OpenRouterOnly = req.OpenRouterOnly
+	}
+	if req.OpenRouterIgnore != nil {
+		p.OpenRouterIgnore = req.OpenRouterIgnore
+	}
+	if req.OpenRouterAllowFallbacks != nil {
+		p.OpenRouterAllowFallbacks = req.OpenRouterAllowFallbacks
+	}
+
+	if err := model.UpdateProvider(p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Models != nil {
+		if err := model.SyncLegacyProviderModels(p); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": p.Safe()})
+}
+
+func DeleteProvider(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	if err := model.DeleteProvider(id); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "deleted"})
+}

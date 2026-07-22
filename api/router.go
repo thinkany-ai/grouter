@@ -7,38 +7,55 @@ import (
 
 func SetupRouter() *gin.Engine {
 	r := gin.Default()
+	r.GET("/health", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
+	r.GET("/api/meta", RuntimeMeta)
+	r.POST("/api/auth/login", Login)
 
-	// Health check
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(200, gin.H{"status": "ok"})
-	})
-
-	// Auth check endpoint (no middleware)
-	r.POST("/api/auth", CheckAuth)
-
-	// Admin API — requires admin key
-	admin := r.Group("/api", AdminAuth())
+	account := r.Group("/api", SessionAuth())
 	{
-		admin.GET("/channels", ListChannels)
-		admin.GET("/channels/:id", GetChannel)
-		admin.POST("/channels", CreateChannel)
-		admin.PUT("/channels/:id", UpdateChannel)
-		admin.DELETE("/channels/:id", DeleteChannel)
-		admin.POST("/channels/test", TestChannel)
-
-		admin.GET("/tokens", ListTokens)
-		admin.GET("/tokens/:id", GetToken)
-		admin.POST("/tokens", CreateToken)
-		admin.PUT("/tokens/:id", UpdateToken)
-		admin.DELETE("/tokens/:id", DeleteToken)
+		account.GET("/auth/me", CurrentUser)
+		account.POST("/auth/logout", Logout)
+		account.GET("/apikeys", ListApiKeys)
+		account.GET("/apikeys/:id", GetApiKey)
+		account.POST("/apikeys", CreateApiKey)
+		account.PUT("/apikeys/:id", UpdateApiKey)
+		account.DELETE("/apikeys/:id", DeleteApiKey)
+		account.GET("/logs", ListLogs)
+		account.GET("/wallet", GetMyWallet)
+		account.POST("/wallet/redeem", RedeemCode)
+		account.GET("/playground/models", ListPlaygroundModels)
 	}
 
-	// OpenAI-compatible relay API — requires user token
+	admin := r.Group("/api", SessionAuth(), AdminOnly())
+	{
+		admin.GET("/providers", ListProviders)
+		admin.GET("/providers/:id", GetProvider)
+		admin.POST("/providers", CreateProvider)
+		admin.PUT("/providers/:id", UpdateProvider)
+		admin.DELETE("/providers/:id", DeleteProvider)
+		admin.POST("/providers/test", TestProvider)
+		admin.GET("/models", ListProviderModels)
+		admin.POST("/models", CreateProviderModel)
+		admin.PUT("/models/:id", UpdateProviderModel)
+		admin.DELETE("/models/:id", DeleteProviderModel)
+		admin.GET("/routes", ListRoutes)
+		admin.GET("/routes/:id", GetRoute)
+		admin.POST("/routes", CreateRoute)
+		admin.PUT("/routes/:id", UpdateRoute)
+		admin.DELETE("/routes/:id", DeleteRoute)
+		admin.GET("/redemption-codes", ListRedemptionCodes)
+		admin.POST("/redemption-codes", CreateRedemptionCode)
+		admin.GET("/users", ListUsers)
+		admin.POST("/users", CreateUser)
+		admin.POST("/users/:id/credit", CreditUser)
+		admin.GET("/users/:id/wallet", GetUserWallet)
+	}
+
 	v1 := r.Group("/api/v1", TokenAuth())
 	{
 		v1.POST("/chat/completions", relay.ChatCompletions)
+		v1.POST("/images/generations", relay.ImagesGenerations)
 		v1.GET("/models", relay.ListModels)
 	}
-
 	return r
 }

@@ -43,9 +43,10 @@ type geminiResponse struct {
 		FinishReason string        `json:"finishReason"`
 	} `json:"candidates"`
 	UsageMetadata struct {
-		PromptTokenCount     int `json:"promptTokenCount"`
-		CandidatesTokenCount int `json:"candidatesTokenCount"`
-		TotalTokenCount      int `json:"totalTokenCount"`
+		PromptTokenCount        int `json:"promptTokenCount"`
+		CandidatesTokenCount    int `json:"candidatesTokenCount"`
+		TotalTokenCount         int `json:"totalTokenCount"`
+		CachedContentTokenCount int `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
 }
 
@@ -87,15 +88,18 @@ func (p *GeminiProvider) convertRequest(req *ChatRequest) *geminiRequest {
 	return gr
 }
 
-func (p *GeminiProvider) Send(channel *model.Channel, req *ChatRequest) (*ChatResponse, error) {
+func (p *GeminiProvider) Send(provider *model.Provider, req *ChatRequest) (*ChatResponse, error) {
 	gr := p.convertRequest(req)
 	body, err := json.Marshal(gr)
+	if err == nil {
+		body = mergeExtraParams(body, req.ExtraParams)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s",
-		channel.DefaultBaseURL(), req.Model, channel.Key)
+		provider.DefaultBaseURL(), req.Model, provider.Key)
 
 	httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
@@ -140,43 +144,44 @@ func (p *GeminiProvider) Send(channel *model.Channel, req *ChatRequest) (*ChatRe
 			Message:      &ChatMessage{Role: "assistant", Content: content},
 			FinishReason: &finishReason,
 		}},
-		Usage: &Usage{
-			PromptTokens:     gr2.UsageMetadata.PromptTokenCount,
-			CompletionTokens: gr2.UsageMetadata.CandidatesTokenCount,
-			TotalTokens:      gr2.UsageMetadata.TotalTokenCount,
-		},
+		Usage: geminiUsageToOpenAI(gr2.UsageMetadata.PromptTokenCount, gr2.UsageMetadata.CandidatesTokenCount, gr2.UsageMetadata.TotalTokenCount, gr2.UsageMetadata.CachedContentTokenCount),
 	}, nil
 }
 
-func (p *GeminiProvider) Stream(channel *model.Channel, req *ChatRequest, writer io.Writer, flusher func()) error {
+func (p *GeminiProvider) Stream(provider *model.Provider, req *ChatRequest, writer io.Writer, flusher func()) (*Usage, error) {
 	gr := p.convertRequest(req)
 	body, err := json.Marshal(gr)
+	if err == nil {
+		body = mergeExtraParams(body, req.ExtraParams)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	url := fmt.Sprintf("%s/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s",
-		channel.DefaultBaseURL(), req.Model, channel.Key)
+		provider.DefaultBaseURL(), req.Model, provider.Key)
 
 	httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
 	id := fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
 	scanner := bufio.NewScanner(resp.Body)
+
+	var usage *Usage
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -188,6 +193,10 @@ func (p *GeminiProvider) Stream(channel *model.Channel, req *ChatRequest, writer
 		var gr2 geminiResponse
 		if err := json.Unmarshal([]byte(data), &gr2); err != nil {
 			continue
+		}
+
+		if gr2.UsageMetadata.TotalTokenCount > 0 {
+			usage = geminiUsageToOpenAI(gr2.UsageMetadata.PromptTokenCount, gr2.UsageMetadata.CandidatesTokenCount, gr2.UsageMetadata.TotalTokenCount, gr2.UsageMetadata.CachedContentTokenCount)
 		}
 
 		text := ""
@@ -214,5 +223,15 @@ func (p *GeminiProvider) Stream(channel *model.Channel, req *ChatRequest, writer
 
 	fmt.Fprintf(writer, "data: [DONE]\n\n")
 	flusher()
-	return scanner.Err()
+	return usage, scanner.Err()
+}
+
+// geminiUsageToOpenAI maps Gemini usage metadata (prompt count includes
+// cached tokens) into OpenAI-format usage.
+func geminiUsageToOpenAI(prompt, completion, total, cached int) *Usage {
+	u := &Usage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: total}
+	if cached > 0 {
+		u.PromptTokensDetails = &PromptTokensDetails{CachedTokens: cached}
+	}
+	return u
 }

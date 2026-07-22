@@ -1,8 +1,35 @@
-grouter
+# Runtime configuration and secrets
 env.toml
+env.*.toml
+!env.example.toml
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Build output
+grouter
+grouter.exe
+dist/
+tmp/
+coverage/
 *.exe
 *.test
 *.out
-dist/
-tmp/
+
+# Frontend dependencies and caches
 web/node_modules/
+web/dist/
+web/.vite/
+web/coverage/
+*.tsbuildinfo
+
+# Logs and local tooling
+*.log
+.air/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

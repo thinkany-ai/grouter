@@ -1,0 +1,244 @@
+package model
+
+import (
+	"strings"
+	"time"
+
+	"github.com/lib/pq"
+	"gorm.io/gorm"
+)
+
+// Provider types
+const (
+	ProviderTypeOpenAI     = 1
+	ProviderTypeAnthropic  = 2
+	ProviderTypeAzure      = 3
+	ProviderTypeGemini     = 4
+	ProviderTypeCustom     = 5
+	ProviderTypeOpenRouter = 6
+	ProviderTypeFal        = 7
+	ProviderTypeDeepSeek   = 8
+	ProviderTypeMiniMax    = 9
+)
+
+// API types (wire protocol)
+const (
+	APITypeOpenAI      = "openai"
+	APITypeAnthropic   = "anthropic"
+	APITypeOther       = "other"        // non-standard upstream, e.g. fal's {base}/{model}
+	APITypeOpenAIImage = "openai-image" // legacy alias of "other"
+)
+
+type Provider struct {
+	ID                       int            `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name                     string         `json:"name" gorm:"size:128;not null"`
+	Type                     int            `json:"type" gorm:"not null"`                   // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom
+	APIType                  string         `json:"api_type" gorm:"size:32;default:openai"` // "openai" or "anthropic"
+	Key                      string         `json:"key" gorm:"size:512;not null"`           // provider API key
+	BaseURL                  string         `json:"base_url" gorm:"size:512"`               // custom base URL
+	Models                   pq.StringArray `json:"models" gorm:"type:text[]"`              // "display_name:model_id" or "model_id"
+	Status                   int            `json:"status" gorm:"default:1"`                // 1=enabled, 0=disabled
+	Priority                 int            `json:"priority" gorm:"default:0"`              // higher = preferred
+	Weight                   int            `json:"weight" gorm:"default:1"`                // load balancing weight
+	OpenRouterOrder          pq.StringArray `json:"openrouter_order" gorm:"type:text[]"`
+	OpenRouterOnly           pq.StringArray `json:"openrouter_only" gorm:"type:text[]"`
+	OpenRouterIgnore         pq.StringArray `json:"openrouter_ignore" gorm:"type:text[]"`
+	OpenRouterAllowFallbacks *bool          `json:"openrouter_allow_fallbacks"`
+	CreatedAt                time.Time      `json:"created_at"`
+	UpdatedAt                time.Time      `json:"updated_at"`
+}
+
+// ExtractModelID extracts the model_id from a "name:id" or "id" string
+func ExtractModelID(entry string) string {
+	if idx := strings.Index(entry, ":"); idx >= 0 {
+		return strings.TrimSpace(entry[idx+1:])
+	}
+	return strings.TrimSpace(entry)
+}
+
+// ExtractModelName extracts the display name from a "name:id" or "id" string
+func ExtractModelName(entry string) string {
+	if idx := strings.Index(entry, ":"); idx >= 0 {
+		return strings.TrimSpace(entry[:idx])
+	}
+	return strings.TrimSpace(entry)
+}
+
+// ModelIDs returns all model IDs for this provider
+func (p *Provider) ModelIDs() []string {
+	ids := make([]string, 0, len(p.Models))
+	for _, m := range p.Models {
+		ids = append(ids, ExtractModelID(m))
+	}
+	return ids
+}
+
+// FindUpstreamModelID finds the upstream model_id for a given request model
+func (p *Provider) FindUpstreamModelID(requestModel string) string {
+	for _, m := range p.Models {
+		id := ExtractModelID(m)
+		name := ExtractModelName(m)
+		if id == requestModel || name == requestModel {
+			return id
+		}
+	}
+	return requestModel
+}
+
+func GetEnabledProvidersForModel(modelID string) ([]Provider, error) {
+	// We need to check if modelID matches any entry's model_id part
+	// Since entries can be "name:id" or "id", we query all enabled providers
+	// and filter in Go for accuracy
+	var all []Provider
+	err := DB.Where("status = 1").Order("priority DESC, weight DESC").Find(&all).Error
+	if err != nil {
+		return nil, err
+	}
+
+	var matched []Provider
+	for _, p := range all {
+		for _, m := range p.Models {
+			id := ExtractModelID(m)
+			name := ExtractModelName(m)
+			if id == modelID || name == modelID {
+				matched = append(matched, p)
+				break
+			}
+		}
+	}
+	return matched, nil
+}
+
+func GetProviderByID(id int) (*Provider, error) {
+	var p Provider
+	err := DB.First(&p, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func GetAllProviders() ([]Provider, error) {
+	var providers []Provider
+	err := DB.Order("id ASC").Find(&providers).Error
+	return providers, err
+}
+
+func CreateProvider(p *Provider) error {
+	return DB.Create(p).Error
+}
+
+func UpdateProvider(p *Provider) error {
+	return DB.Save(p).Error
+}
+
+func DeleteProvider(id int) error {
+	return DB.Delete(&Provider{}, id).Error
+}
+
+func (p *Provider) DefaultBaseURL() string {
+	if p.BaseURL != "" {
+		return p.BaseURL
+	}
+	switch p.Type {
+	case ProviderTypeOpenAI:
+		return "https://api.openai.com"
+	case ProviderTypeAnthropic:
+		return "https://api.anthropic.com"
+	case ProviderTypeAzure:
+		return p.BaseURL // Azure always needs explicit base URL
+	case ProviderTypeGemini:
+		return "https://generativelanguage.googleapis.com"
+	case ProviderTypeOpenRouter:
+		return "https://openrouter.ai/api"
+	case ProviderTypeFal:
+		return "https://fal.run"
+	case ProviderTypeDeepSeek:
+		return "https://api.deepseek.com"
+	case ProviderTypeMiniMax:
+		return "https://api.minimax.io/anthropic"
+	default:
+		return p.BaseURL
+	}
+}
+
+// SafeProvider returns provider info without exposing the API key
+type SafeProvider struct {
+	ID                       int            `json:"id"`
+	Name                     string         `json:"name"`
+	Type                     int            `json:"type"`
+	APIType                  string         `json:"api_type"`
+	BaseURL                  string         `json:"base_url"`
+	Models                   pq.StringArray `json:"models"`
+	Status                   int            `json:"status"`
+	Priority                 int            `json:"priority"`
+	Weight                   int            `json:"weight"`
+	OpenRouterOrder          pq.StringArray `json:"openrouter_order"`
+	OpenRouterOnly           pq.StringArray `json:"openrouter_only"`
+	OpenRouterIgnore         pq.StringArray `json:"openrouter_ignore"`
+	OpenRouterAllowFallbacks *bool          `json:"openrouter_allow_fallbacks"`
+	CreatedAt                time.Time      `json:"created_at"`
+	UpdatedAt                time.Time      `json:"updated_at"`
+}
+
+func (p *Provider) Safe() SafeProvider {
+	return SafeProvider{
+		ID:                       p.ID,
+		Name:                     p.Name,
+		Type:                     p.Type,
+		APIType:                  p.APIType,
+		BaseURL:                  p.BaseURL,
+		Models:                   p.Models,
+		Status:                   p.Status,
+		Priority:                 p.Priority,
+		Weight:                   p.Weight,
+		OpenRouterOrder:          p.OpenRouterOrder,
+		OpenRouterOnly:           p.OpenRouterOnly,
+		OpenRouterIgnore:         p.OpenRouterIgnore,
+		OpenRouterAllowFallbacks: p.OpenRouterAllowFallbacks,
+		CreatedAt:                p.CreatedAt,
+		UpdatedAt:                p.UpdatedAt,
+	}
+}
+
+func ProviderTypeName(t int) string {
+	switch t {
+	case ProviderTypeOpenAI:
+		return "OpenAI"
+	case ProviderTypeAnthropic:
+		return "Anthropic"
+	case ProviderTypeAzure:
+		return "Azure OpenAI"
+	case ProviderTypeGemini:
+		return "Google Gemini"
+	case ProviderTypeCustom:
+		return "Custom"
+	case ProviderTypeOpenRouter:
+		return "OpenRouter"
+	case ProviderTypeFal:
+		return "fal.ai"
+	case ProviderTypeDeepSeek:
+		return "DeepSeek"
+	case ProviderTypeMiniMax:
+		return "MiniMax Token Plan"
+	default:
+		return "Unknown"
+	}
+}
+
+func (Provider) TableName() string {
+	return "providers"
+}
+
+func (p *Provider) BeforeCreate(tx *gorm.DB) error {
+	if p.Weight == 0 {
+		p.Weight = 1
+	}
+	if p.Status == 0 {
+		p.Status = 1
+	}
+	if p.APIType == "" {
+		p.APIType = APITypeOpenAI
+	}
+	return nil
+}

@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install and audit frontend dependencies
+        run: |
+          npm --prefix web ci
+          npm --prefix web audit --omit=dev
+
+      - name: Build frontend
+        run: npm --prefix web run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify and test backend
+        run: |
+          go mod verify
+          go test ./...
+          go vet ./...
+          go build ./...
+
+      - name: Build container image
+        run: docker build --tag grouter:ci .

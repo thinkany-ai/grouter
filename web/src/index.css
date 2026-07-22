@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Figtree";
+  src: url("./assets/fonts/Figtree.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./assets/fonts/GeistMonoVF.woff") format("woff");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  --font-sans: "Figtree", ui-sans-serif, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --color-background: oklch(1 0 0);
+  --color-foreground: oklch(0.17 0.006 264);
+  --color-card: oklch(1 0 0);
+  --color-card-foreground: oklch(0.17 0.006 264);
+  --color-popover: oklch(1 0 0);
+  --color-popover-foreground: oklch(0.17 0.006 264);
+  --color-primary: oklch(0.53 0.24 264);
+  --color-primary-foreground: oklch(0.99 0 0);
+  --color-secondary: oklch(0.965 0.003 264);
+  --color-secondary-foreground: oklch(0.26 0.008 264);
+  --color-muted: oklch(0.965 0.003 264);
+  --color-muted-foreground: oklch(0.53 0.012 264);
+  --color-accent: oklch(0.94 0.012 264);
+  --color-accent-foreground: oklch(0.28 0.04 264);
+  --color-destructive: oklch(0.58 0.23 27);
+  --color-destructive-foreground: oklch(0.99 0 0);
+  --color-border: oklch(0.91 0.005 264);
+  --color-input: oklch(0.9 0.006 264);
+  --color-ring: oklch(0.56 0.22 264);
+  --radius: 0.625rem;
+  --color-sidebar-background: oklch(0.985 0 0);
+  --color-sidebar-foreground: oklch(0.3 0.01 264);
+  --color-sidebar-primary: oklch(0.53 0.24 264);
+  --color-sidebar-primary-foreground: oklch(0.99 0 0);
+  --color-sidebar-accent: oklch(0.95 0.005 264);
+  --color-sidebar-accent-foreground: oklch(0.22 0.015 264);
+  --color-sidebar-border: oklch(0.91 0.006 264);
+  --color-sidebar-ring: oklch(0.56 0.22 264);
+}
+
+.dark {
+  --color-background: oklch(0.16 0.008 264);
+  --color-foreground: oklch(0.94 0.004 264);
+  --color-card: oklch(0.2 0.008 264);
+  --color-card-foreground: oklch(0.94 0.004 264);
+  --color-popover: oklch(0.2 0.008 264);
+  --color-popover-foreground: oklch(0.94 0.004 264);
+  --color-secondary: oklch(0.25 0.008 264);
+  --color-secondary-foreground: oklch(0.92 0.004 264);
+  --color-muted: oklch(0.25 0.008 264);
+  --color-muted-foreground: oklch(0.68 0.012 264);
+  --color-accent: oklch(0.28 0.02 264);
+  --color-accent-foreground: oklch(0.95 0.004 264);
+  --color-border: oklch(0.31 0.01 264);
+  --color-input: oklch(0.32 0.01 264);
+  --color-sidebar-background: oklch(0.18 0.008 264);
+  --color-sidebar-foreground: oklch(0.84 0.008 264);
+  --color-sidebar-accent: oklch(0.27 0.015 264);
+  --color-sidebar-accent-foreground: oklch(0.96 0.004 264);
+  --color-sidebar-border: oklch(0.29 0.01 264);
+}
+
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button {
+    border-style: solid;
+    border-width: 0;
+    border-color: var(--color-border);
+  }
+  html { font-family: var(--font-sans); background: var(--color-background); }
+  body { @apply bg-background text-foreground antialiased; margin: 0; min-width: 1024px; }
+  button, input, select, textarea { font: inherit; }
+  ::selection { background: oklch(0.7 0.15 264 / 25%); }
+}
+
+@layer components {
+  .console-page { @apply mx-auto w-full max-w-[1480px] px-8 pb-8 pt-16 lg:px-10 lg:pb-10 lg:pt-16; }
+  .console-page h1 { @apply text-2xl font-semibold tracking-[-0.02em] text-foreground; }
+  .console-page h1 + p { @apply mt-1 text-sm leading-6 text-muted-foreground; }
+  .data-panel { @apply overflow-hidden rounded-xl border border-border bg-card; }
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: oklch(0.55 0.02 264 / 25%); background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: oklch(0.45 0.03 264 / 38%); background-clip: padding-box; }

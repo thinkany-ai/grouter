@@ -11,12 +11,18 @@ import (
 	"github.com/grouter/grouter/relay"
 )
 
-type TestChannelRequest struct {
-	Type    int      `json:"type"`
-	APIType string   `json:"api_type" binding:"required"`
-	Key     string   `json:"key" binding:"required"`
-	BaseURL string   `json:"base_url"`
-	Models  []string `json:"models" binding:"required"`
+type TestProviderRequest struct {
+	Type                     int      `json:"type"`
+	APIType                  string   `json:"api_type" binding:"required"`
+	Key                      string   `json:"key"`
+	ProviderID               int      `json:"provider_id"` // use stored key when Key is empty
+	BaseURL                  string   `json:"base_url"`
+	Models                   []string `json:"models" binding:"required"`
+	ModelType                string   `json:"model_type"` // "chat" (default) or "image"
+	OpenRouterOrder          []string `json:"openrouter_order"`
+	OpenRouterOnly           []string `json:"openrouter_only"`
+	OpenRouterIgnore         []string `json:"openrouter_ignore"`
+	OpenRouterAllowFallbacks *bool    `json:"openrouter_allow_fallbacks"`
 }
 
 type ModelTestResult struct {
@@ -25,21 +31,49 @@ type ModelTestResult struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func TestChannel(c *gin.Context) {
-	var req TestChannelRequest
+func TestProvider(c *gin.Context) {
+	var req TestProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	ch := &model.Channel{
-		Type:    req.Type,
-		APIType: req.APIType,
-		Key:     req.Key,
-		BaseURL: req.BaseURL,
+	// When editing an existing provider the key field stays blank; fall back
+	// to the stored key so a test doesn't require re-entering it.
+	if req.Key == "" && req.ProviderID > 0 {
+		if stored, err := model.GetProviderByID(req.ProviderID); err == nil {
+			req.Key = stored.Key
+		}
+	}
+	if req.Key == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
+		return
+	}
+	if req.ModelType == "" {
+		// The API type implies the test request format
+		if req.APIType == model.APITypeOther || req.APIType == model.APITypeOpenAIImage {
+			req.ModelType = model.ModelTypeImage
+		} else {
+			req.ModelType = model.ModelTypeChat
+		}
+	}
+	if !model.IsValidModelType(req.ModelType) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid model_type: " + req.ModelType})
+		return
 	}
 
-	provider := relay.GetProvider(ch)
+	p := &model.Provider{
+		Type:                     req.Type,
+		APIType:                  req.APIType,
+		Key:                      req.Key,
+		BaseURL:                  req.BaseURL,
+		OpenRouterOrder:          req.OpenRouterOrder,
+		OpenRouterOnly:           req.OpenRouterOnly,
+		OpenRouterIgnore:         req.OpenRouterIgnore,
+		OpenRouterAllowFallbacks: req.OpenRouterAllowFallbacks,
+	}
+
+	provider := relay.GetProvider(p)
 
 	var wg sync.WaitGroup
 	results := make([]ModelTestResult, len(req.Models))
@@ -50,27 +84,7 @@ func TestChannel(c *gin.Context) {
 			defer wg.Done()
 
 			modelID := model.ExtractModelID(modelEntry)
-			maxTokens := 1
-			testReq := &relay.ChatRequest{
-				Model: modelID,
-				Messages: []relay.ChatMessage{
-					{Role: "user", Content: "hi"},
-				},
-				MaxTokens: &maxTokens,
-			}
-
-			resp, err := provider.Send(ch, testReq)
-			if err != nil {
-				results[idx] = ModelTestResult{
-					Model:   modelEntry,
-					Success: false,
-					Error:   err.Error(),
-				}
-				return
-			}
-
-			// Validate the response actually used the requested model
-			if err := validateTestResponse(modelID, resp); err != nil {
+			if err := runModelTest(provider, p, modelID, req.ModelType); err != nil {
 				results[idx] = ModelTestResult{
 					Model:   modelEntry,
 					Success: false,
@@ -104,6 +118,42 @@ func TestChannel(c *gin.Context) {
 		"passed":  passed,
 		"failed":  len(failed),
 	})
+}
+
+// runModelTest sends the smallest possible request that proves the provider
+// serves the model. Image tests trigger a real 1-image generation, which may
+// incur upstream cost.
+func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType string) error {
+	if modelType == model.ModelTypeImage {
+		imageProvider, ok := provider.(relay.ImageProvider)
+		if !ok {
+			return fmt.Errorf("provider type %s does not support image generation", model.ProviderTypeName(p.Type))
+		}
+		n := 1
+		result, err := imageProvider.GenerateImage(p, &relay.ImageRequest{
+			Model:  modelID,
+			Prompt: "A simple blue circle on a white background",
+			N:      &n,
+		})
+		if err != nil {
+			return err
+		}
+		if result.ImageCount == 0 {
+			return fmt.Errorf("upstream returned no images")
+		}
+		return nil
+	}
+
+	maxTokens := 1
+	resp, err := provider.Send(p, &relay.ChatRequest{
+		Model:     modelID,
+		Messages:  []relay.ChatMessage{{Role: "user", Content: "hi"}},
+		MaxTokens: &maxTokens,
+	})
+	if err != nil {
+		return err
+	}
+	return validateTestResponse(modelID, resp)
 }
 
 // validateTestResponse checks that the upstream actually served the requested model

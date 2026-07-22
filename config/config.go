@@ -10,11 +10,13 @@ type Config struct {
 	Server   ServerConfig   `toml:"server"`
 	Database DatabaseConfig `toml:"database"`
 	Admin    AdminConfig    `toml:"admin"`
+	Security SecurityConfig `toml:"security"`
 }
 
 type ServerConfig struct {
-	Host string `toml:"host"`
-	Port int    `toml:"port"`
+	Host      string `toml:"host"`
+	Port      int    `toml:"port"`
+	PublicURL string `toml:"public_url"`
 }
 
 type DatabaseConfig struct {
@@ -23,6 +25,10 @@ type DatabaseConfig struct {
 
 type AdminConfig struct {
 	Key string `toml:"key"`
+}
+
+type SecurityConfig struct {
+	EncryptionKey string `toml:"encryption_key"`
 }
 
 var C Config

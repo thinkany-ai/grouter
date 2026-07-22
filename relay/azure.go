@@ -19,21 +19,24 @@ type AzureProvider struct{}
 
 const azureAPIVersion = "2024-06-01"
 
-func (p *AzureProvider) Send(channel *model.Channel, req *ChatRequest) (*ChatResponse, error) {
+func (p *AzureProvider) Send(provider *model.Provider, req *ChatRequest) (*ChatResponse, error) {
 	body, err := json.Marshal(req)
+	if err == nil {
+		body = mergeExtraParams(body, req.ExtraParams)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	url := fmt.Sprintf("%s/openai/deployments/%s/chat/completions?api-version=%s",
-		channel.DefaultBaseURL(), req.Model, azureAPIVersion)
+		provider.DefaultBaseURL(), req.Model, azureAPIVersion)
 
 	httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("api-key", channel.Key)
+	httpReq.Header.Set("api-key", provider.Key)
 
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
@@ -53,35 +56,40 @@ func (p *AzureProvider) Send(channel *model.Channel, req *ChatRequest) (*ChatRes
 	return &chatResp, nil
 }
 
-func (p *AzureProvider) Stream(channel *model.Channel, req *ChatRequest, writer io.Writer, flusher func()) error {
+func (p *AzureProvider) Stream(provider *model.Provider, req *ChatRequest, writer io.Writer, flusher func()) (*Usage, error) {
 	req.Stream = true
+	req.StreamOptions = &StreamOptions{IncludeUsage: true}
 	body, err := json.Marshal(req)
+	if err == nil {
+		body = mergeExtraParams(body, req.ExtraParams)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	url := fmt.Sprintf("%s/openai/deployments/%s/chat/completions?api-version=%s",
-		channel.DefaultBaseURL(), req.Model, azureAPIVersion)
+		provider.DefaultBaseURL(), req.Model, azureAPIVersion)
 
 	httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("api-key", channel.Key)
+	httpReq.Header.Set("api-key", provider.Key)
 
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
 	// Azure uses same SSE format as OpenAI
+	var usage *Usage
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -89,9 +97,12 @@ func (p *AzureProvider) Stream(channel *model.Channel, req *ChatRequest, writer 
 			fmt.Fprintf(writer, "%s\n\n", line)
 			flusher()
 			if line == "data: [DONE]" {
-				return nil
+				return usage, nil
+			}
+			if u := extractStreamUsage(line); u != nil {
+				usage = u
 			}
 		}
 	}
-	return scanner.Err()
+	return usage, scanner.Err()
 }

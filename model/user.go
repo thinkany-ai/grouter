@@ -1,0 +1,200 @@
+package model
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/grouter/grouter/config"
+	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
+)
+
+const sessionDuration = 30 * 24 * time.Hour
+
+var ErrInvalidCredentials = errors.New("invalid username or password")
+
+type User struct {
+	ID           int       `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name         string    `json:"name" gorm:"size:128;not null"`
+	Username     string    `json:"username" gorm:"size:64;uniqueIndex;not null"`
+	PasswordHash string    `json:"-" gorm:"size:128;not null"`
+	TokenHash    string    `json:"-" gorm:"size:64;uniqueIndex;not null"` // legacy user-token identity
+	TokenPreview string    `json:"-" gorm:"size:32;not null"`
+	Status       int       `json:"status" gorm:"not null;default:1"`
+	IsAdmin      bool      `json:"is_admin" gorm:"index;not null;default:false"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+
+	WalletBalanceMicroUSD int64 `json:"wallet_balance_micro_usd" gorm:"->;-:migration"`
+}
+
+type UserSession struct {
+	ID        int       `json:"id" gorm:"primaryKey;autoIncrement"`
+	UserID    int       `json:"user_id" gorm:"index;not null"`
+	TokenHash string    `json:"-" gorm:"size:64;uniqueIndex;not null"`
+	ExpiresAt time.Time `json:"expires_at" gorm:"index;not null"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (User) TableName() string        { return "users" }
+func (UserSession) TableName() string { return "user_sessions" }
+
+func normalizeUsername(username string) string { return strings.ToLower(strings.TrimSpace(username)) }
+
+func randomToken(prefix string, size int) (string, error) {
+	b := make([]byte, size)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return prefix + hex.EncodeToString(b), nil
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return hex.EncodeToString(sum[:])
+}
+
+func hashPassword(password string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	return string(hash), err
+}
+
+func buildUser(username, password string, isAdmin bool) (*User, error) {
+	username = normalizeUsername(username)
+	passwordHash, err := hashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	legacyToken, err := randomToken("gr-user-", 24)
+	if err != nil {
+		return nil, err
+	}
+	return &User{
+		Name:         username,
+		Username:     username,
+		PasswordHash: passwordHash,
+		TokenHash:    hashToken(legacyToken),
+		TokenPreview: "",
+		Status:       1,
+		IsAdmin:      isAdmin,
+	}, nil
+}
+
+func EnsureAdminUser() (*User, error) {
+	var user User
+	err := DB.Where("is_admin = ?", true).First(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		created, buildErr := buildUser("admin", config.C.Admin.Key, true)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		created.Name = "Administrator"
+		if createErr := DB.Create(created).Error; createErr != nil {
+			return nil, createErr
+		}
+		return created, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	updates := map[string]any{}
+	if user.Username == "" {
+		updates["username"] = "admin"
+	}
+	if user.PasswordHash == "" {
+		passwordHash, hashErr := hashPassword(config.C.Admin.Key)
+		if hashErr != nil {
+			return nil, hashErr
+		}
+		updates["password_hash"] = passwordHash
+	}
+	if len(updates) > 0 {
+		if err := DB.Model(&user).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+		if username, ok := updates["username"].(string); ok {
+			user.Username = username
+		}
+		if passwordHash, ok := updates["password_hash"].(string); ok {
+			user.PasswordHash = passwordHash
+		}
+	}
+	return &user, nil
+}
+
+func CreateUser(username, password string) (*User, error) {
+	user, err := buildUser(username, password, false)
+	if err != nil {
+		return nil, err
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(user).Error; err != nil {
+			return err
+		}
+		_, err := ensureWallet(tx, user.ID)
+		return err
+	})
+	return user, err
+}
+
+func ListUsers() ([]User, error) {
+	var users []User
+	err := DB.Model(&User{}).
+		Select("users.*, COALESCE(wallets.balance_micro_usd, 0) AS wallet_balance_micro_usd").
+		Joins("LEFT JOIN wallets ON wallets.user_id = users.id").
+		Order("users.is_admin DESC, users.id ASC").
+		Scan(&users).Error
+	return users, err
+}
+
+func GetUserByID(id int) (*User, error) {
+	var user User
+	if err := DB.First(&user, id).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func AuthenticateUser(username, password string) (*User, error) {
+	var user User
+	if err := DB.Where("username = ? AND status = 1", normalizeUsername(username)).First(&user).Error; err != nil {
+		return nil, ErrInvalidCredentials
+	}
+	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
+		return nil, ErrInvalidCredentials
+	}
+	return &user, nil
+}
+
+func CreateUserSession(userID int) (string, error) {
+	token, err := randomToken("gr-session-", 32)
+	if err != nil {
+		return "", err
+	}
+	session := UserSession{UserID: userID, TokenHash: hashToken(token), ExpiresAt: time.Now().Add(sessionDuration)}
+	if err := DB.Create(&session).Error; err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func AuthenticateSession(token string) (*User, error) {
+	var session UserSession
+	if err := DB.Where("token_hash = ? AND expires_at > ?", hashToken(token), time.Now()).First(&session).Error; err != nil {
+		return nil, err
+	}
+	var user User
+	if err := DB.Where("id = ? AND status = 1", session.UserID).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func DeleteUserSession(token string) error {
+	return DB.Where("token_hash = ?", hashToken(token)).Delete(&UserSession{}).Error
+}

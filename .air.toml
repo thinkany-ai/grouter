@@ -4,8 +4,8 @@ tmp_dir = "tmp"
 [build]
   cmd = "go build -o ./tmp/grouter ."
   bin = "./tmp/grouter"
-  include_ext = ["go", "toml"]
-  exclude_dir = ["tmp", "web", "dist", "node_modules"]
+  include_ext = ["go", "toml", "html", "js", "css", "woff", "woff2", "png", "svg"]
+  exclude_dir = ["tmp", "web", "node_modules"]
   delay = 1000
 
 [log]

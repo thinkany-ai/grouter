@@ -17,13 +17,13 @@ type AnthropicProvider struct{}
 
 // Anthropic API types
 type anthropicRequest struct {
-	Model     string             `json:"model"`
-	Messages  []anthropicMessage `json:"messages"`
-	System    string             `json:"system,omitempty"`
-	MaxTokens int                `json:"max_tokens"`
-	Stream    bool               `json:"stream,omitempty"`
-	Temperature *float64         `json:"temperature,omitempty"`
-	TopP      *float64           `json:"top_p,omitempty"`
+	Model       string             `json:"model"`
+	Messages    []anthropicMessage `json:"messages"`
+	System      string             `json:"system,omitempty"`
+	MaxTokens   int                `json:"max_tokens"`
+	Stream      bool               `json:"stream,omitempty"`
+	Temperature *float64           `json:"temperature,omitempty"`
+	TopP        *float64           `json:"top_p,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -39,12 +39,30 @@ type anthropicResponse struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
-	Model     string `json:"model"`
+	Model      string `json:"model"`
 	StopReason string `json:"stop_reason"`
-	Usage     struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
+	Usage      struct {
+		InputTokens              int `json:"input_tokens"`
+		OutputTokens             int `json:"output_tokens"`
+		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	} `json:"usage"`
+}
+
+// anthropicUsageToOpenAI converts Anthropic usage (where input_tokens
+// excludes cached/creation tokens) into OpenAI semantics (prompt_tokens is
+// the full input, cached reads reported in prompt_tokens_details).
+func anthropicUsageToOpenAI(input, output, cacheRead, cacheCreation int) *Usage {
+	prompt := input + cacheRead + cacheCreation
+	u := &Usage{
+		PromptTokens:     prompt,
+		CompletionTokens: output,
+		TotalTokens:      prompt + output,
+	}
+	if cacheRead > 0 {
+		u.PromptTokensDetails = &PromptTokensDetails{CachedTokens: cacheRead}
+	}
+	return u
 }
 
 func (p *AnthropicProvider) convertRequest(req *ChatRequest) *anthropicRequest {
@@ -73,21 +91,24 @@ func (p *AnthropicProvider) convertRequest(req *ChatRequest) *anthropicRequest {
 	return ar
 }
 
-func (p *AnthropicProvider) Send(channel *model.Channel, req *ChatRequest) (*ChatResponse, error) {
+func (p *AnthropicProvider) Send(provider *model.Provider, req *ChatRequest) (*ChatResponse, error) {
 	ar := p.convertRequest(req)
 
 	body, err := json.Marshal(ar)
+	if err == nil {
+		body = mergeExtraParams(body, req.ExtraParams)
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	url := channel.DefaultBaseURL() + "/v1/messages"
+	url := apiEndpointURL(provider.DefaultBaseURL(), "/v1/messages")
 	httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", channel.Key)
+	httpReq.Header.Set("x-api-key", provider.Key)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := http.DefaultClient.Do(httpReq)
@@ -128,46 +149,48 @@ func (p *AnthropicProvider) Send(channel *model.Channel, req *ChatRequest) (*Cha
 			Message:      &ChatMessage{Role: "assistant", Content: content},
 			FinishReason: &finishReason,
 		}},
-		Usage: &Usage{
-			PromptTokens:     ar2.Usage.InputTokens,
-			CompletionTokens: ar2.Usage.OutputTokens,
-			TotalTokens:      ar2.Usage.InputTokens + ar2.Usage.OutputTokens,
-		},
+		Usage: anthropicUsageToOpenAI(ar2.Usage.InputTokens, ar2.Usage.OutputTokens,
+			ar2.Usage.CacheReadInputTokens, ar2.Usage.CacheCreationInputTokens),
 	}, nil
 }
 
-func (p *AnthropicProvider) Stream(channel *model.Channel, req *ChatRequest, writer io.Writer, flusher func()) error {
+func (p *AnthropicProvider) Stream(provider *model.Provider, req *ChatRequest, writer io.Writer, flusher func()) (*Usage, error) {
 	ar := p.convertRequest(req)
 	ar.Stream = true
 
 	body, err := json.Marshal(ar)
+	if err == nil {
+		body = mergeExtraParams(body, req.ExtraParams)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	url := channel.DefaultBaseURL() + "/v1/messages"
+	url := apiEndpointURL(provider.DefaultBaseURL(), "/v1/messages")
 	httpReq, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", channel.Key)
+	httpReq.Header.Set("x-api-key", provider.Key)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
 	// Convert Anthropic SSE to OpenAI SSE format
 	scanner := bufio.NewScanner(resp.Body)
 	id := fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
+
+	var inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens int
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -184,6 +207,27 @@ func (p *AnthropicProvider) Stream(channel *model.Channel, req *ChatRequest, wri
 		eventType, _ := event["type"].(string)
 
 		switch eventType {
+		case "message_start":
+			message, _ := event["message"].(map[string]any)
+			if usage, ok := message["usage"].(map[string]any); ok {
+				if v, ok := usage["input_tokens"].(float64); ok {
+					inputTokens = int(v)
+				}
+				if v, ok := usage["cache_read_input_tokens"].(float64); ok {
+					cacheReadTokens = int(v)
+				}
+				if v, ok := usage["cache_creation_input_tokens"].(float64); ok {
+					cacheCreationTokens = int(v)
+				}
+			}
+
+		case "message_delta":
+			if usage, ok := event["usage"].(map[string]any); ok {
+				if v, ok := usage["output_tokens"].(float64); ok {
+					outputTokens = int(v)
+				}
+			}
+
 		case "content_block_delta":
 			delta, _ := event["delta"].(map[string]any)
 			text, _ := delta["text"].(string)
@@ -218,7 +262,9 @@ func (p *AnthropicProvider) Stream(channel *model.Channel, req *ChatRequest, wri
 			fmt.Fprintf(writer, "data: %s\n\n", chunkJSON)
 			fmt.Fprintf(writer, "data: [DONE]\n\n")
 			flusher()
+
+			return anthropicUsageToOpenAI(inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens), nil
 		}
 	}
-	return scanner.Err()
+	return nil, scanner.Err()
 }

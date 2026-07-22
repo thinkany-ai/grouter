@@ -4,13 +4,11 @@ build: web
 	go build -o grouter .
 
 web:
-	cd web && npm install && npm run build
-	rm -rf dist
-	cp -r web/dist dist
+	cd web && npm ci && npm run build
 
 clean:
 	rm -f grouter
-	rm -rf dist tmp
+	rm -rf dist tmp web/dist
 
 # Start both frontend (Vite HMR) and backend (air hot reload)
 dev:
@@ -23,4 +21,5 @@ dev-fe:
 	cd web && npm run dev
 
 dev-be:
+	@mkdir -p dist && [ -f dist/index.html ] || echo '<html></html>' > dist/index.html
 	air
