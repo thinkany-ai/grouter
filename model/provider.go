@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ type Provider struct {
 	Name                     string         `json:"name" gorm:"size:128;not null"`
 	Type                     int            `json:"type" gorm:"not null"`                   // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom
 	APIType                  string         `json:"api_type" gorm:"size:32;default:openai"` // "openai" or "anthropic"
-	Key                      string         `json:"key" gorm:"size:512;not null"`           // provider API key
+	Key                      string         `json:"key" gorm:"size:1024;not null"`          // provider API key, encrypted at rest when security.encryption_key is set
 	BaseURL                  string         `json:"base_url" gorm:"size:512"`               // custom base URL
 	Models                   pq.StringArray `json:"models" gorm:"type:text[]"`              // "display_name:model_id" or "model_id"
 	Status                   int            `json:"status" gorm:"default:1"`                // 1=enabled, 0=disabled
@@ -46,6 +47,8 @@ type Provider struct {
 	OpenRouterAllowFallbacks *bool          `json:"openrouter_allow_fallbacks"`
 	CreatedAt                time.Time      `json:"created_at"`
 	UpdatedAt                time.Time      `json:"updated_at"`
+
+	plainKey string `gorm:"-" json:"-"` // holds the plaintext across save hooks
 }
 
 // ExtractModelID extracts the model_id from a "name:id" or "id" string
@@ -240,5 +243,34 @@ func (p *Provider) BeforeCreate(tx *gorm.DB) error {
 	if p.APIType == "" {
 		p.APIType = APITypeOpenAI
 	}
+	return nil
+}
+
+func (p *Provider) BeforeSave(tx *gorm.DB) error {
+	p.plainKey = p.Key
+	stored, err := encryptSecret(p.Key)
+	if err != nil {
+		return err
+	}
+	p.Key = stored
+	return nil
+}
+
+// AfterSave restores the plaintext key so in-memory structs stay usable
+// (e.g. relaying right after an update) and never leak ciphertext upstream.
+func (p *Provider) AfterSave(tx *gorm.DB) error {
+	if p.plainKey != "" {
+		p.Key = p.plainKey
+		p.plainKey = ""
+	}
+	return nil
+}
+
+func (p *Provider) AfterFind(tx *gorm.DB) error {
+	plain, err := decryptSecret(p.Key)
+	if err != nil {
+		return fmt.Errorf("provider %d (%s): %w", p.ID, p.Name, err)
+	}
+	p.Key = plain
 	return nil
 }

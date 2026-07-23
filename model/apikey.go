@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -18,7 +19,8 @@ type ApiKey struct {
 	ID            int        `json:"id" gorm:"primaryKey;autoIncrement"`
 	UserID        int        `json:"user_id" gorm:"index;not null"`
 	Name          string     `json:"name" gorm:"size:128;not null"`
-	Key           string     `json:"key" gorm:"size:128;uniqueIndex;not null"` // sk-xxx
+	Key           string     `json:"key" gorm:"size:256;uniqueIndex;not null"` // sk-xxx, encrypted at rest when security.encryption_key is set
+	KeyHash       string     `json:"-" gorm:"size:64;index"`                   // SHA-256 of the plaintext key, used for lookups
 	Status        int        `json:"status" gorm:"default:1"`                  // 1=enabled, 0=disabled
 	ExpiredAt     *time.Time `json:"expired_at"`                               // nil = never expires
 	LimitMicroUSD int64      `json:"limit_micro_usd" gorm:"default:0"`         // 0 = unlimited
@@ -28,6 +30,8 @@ type ApiKey struct {
 	SpentMicroUSD         int64      `json:"spent_micro_usd" gorm:"->;-:migration"`
 	LastUsedAt            *time.Time `json:"last_used_at" gorm:"->;-:migration"`
 	WalletBalanceMicroUSD int64      `json:"wallet_balance_micro_usd" gorm:"->;-:migration"`
+
+	plainKey string `gorm:"-"` // holds the plaintext across save hooks
 }
 
 func (ApiKey) TableName() string {
@@ -40,9 +44,41 @@ func GenerateApiKey() string {
 	return "sk-" + hex.EncodeToString(b)
 }
 
+func (a *ApiKey) BeforeSave(tx *gorm.DB) error {
+	if a.Key != "" && !isEncryptedSecret(a.Key) {
+		a.KeyHash = HashApiKey(a.Key)
+	}
+	a.plainKey = a.Key
+	stored, err := encryptSecret(a.Key)
+	if err != nil {
+		return err
+	}
+	a.Key = stored
+	return nil
+}
+
+// AfterSave restores the plaintext key so callers (e.g. the create-key API
+// response the user copies from) never see the ciphertext.
+func (a *ApiKey) AfterSave(tx *gorm.DB) error {
+	if a.plainKey != "" {
+		a.Key = a.plainKey
+		a.plainKey = ""
+	}
+	return nil
+}
+
+func (a *ApiKey) AfterFind(tx *gorm.DB) error {
+	plain, err := decryptSecret(a.Key)
+	if err != nil {
+		return fmt.Errorf("apikey %d (%s): %w", a.ID, a.Name, err)
+	}
+	a.Key = plain
+	return nil
+}
+
 func AuthenticateApiKey(key string) (*ApiKey, error) {
 	var apiKey ApiKey
-	err := DB.Where("key = ? AND status = 1", key).First(&apiKey).Error
+	err := DB.Where("(key = ? OR key_hash = ?) AND status = 1", key, HashApiKey(key)).First(&apiKey).Error
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +128,18 @@ func GetApiKeys(userID int, isAdmin bool) ([]ApiKey, error) {
 		Group("apikeys.id").
 		Order("last_used_at DESC NULLS LAST, apikeys.created_at DESC").
 		Scan(&apiKeys).Error
-	return apiKeys, err
+	if err != nil {
+		return nil, err
+	}
+	// Scan bypasses the AfterFind hook, so decrypt explicitly
+	for i := range apiKeys {
+		plain, err := decryptSecret(apiKeys[i].Key)
+		if err != nil {
+			return nil, fmt.Errorf("apikey %d (%s): %w", apiKeys[i].ID, apiKeys[i].Name, err)
+		}
+		apiKeys[i].Key = plain
+	}
+	return apiKeys, nil
 }
 
 func GetAllApiKeys() ([]ApiKey, error) { return GetApiKeys(0, true) }

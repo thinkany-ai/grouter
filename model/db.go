@@ -53,6 +53,9 @@ func InitDB() {
 	if _, err := ensureWallet(DB, adminUser.ID); err != nil {
 		log.Fatalf("failed to initialize administrator wallet: %v", err)
 	}
+	if err := migrateSecretEncryption(); err != nil {
+		log.Fatalf("failed to encrypt stored secrets: %v", err)
+	}
 	if err := migrateProviderModelIndexes(); err != nil {
 		log.Fatalf("failed to migrate provider model indexes: %v", err)
 	}
