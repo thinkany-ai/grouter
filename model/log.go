@@ -19,7 +19,9 @@ type CallLog struct {
 	ApiKeyName                   string    `json:"api_key_name" gorm:"size:128"`
 	AppName                      string    `json:"app_name" gorm:"size:128"`
 	CallType                     string    `json:"call_type" gorm:"size:32;index;default:chat"` // "chat" or "image"
+	RequestID                    string    `json:"request_id" gorm:"size:64;index"` // client-provided X-Request-Id or generated
 	Stream                       bool      `json:"stream"`
+	FirstTokenMs                 int64     `json:"first_token_ms"` // time to first streamed byte; 0 for non-streaming
 	ImageCount                   int       `json:"image_count"`
 	ImagePriceMicroUSD           int64     `json:"image_price_micro_usd"`
 	PromptTokens                 int       `json:"prompt_tokens"`

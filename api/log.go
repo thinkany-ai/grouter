@@ -18,7 +18,8 @@ func ListLogs(c *gin.Context) {
 		offset = 0
 	}
 
-	logs, total, err := model.ListCallLogs(c.GetInt("user_id"), c.GetBool("is_admin"), limit, offset)
+	// Workspace views are always self-scoped, including for admins
+	logs, total, err := model.ListCallLogs(c.GetInt("user_id"), false, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

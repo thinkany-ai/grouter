@@ -5,8 +5,6 @@ import {
   createApiKey,
   updateApiKey,
   deleteApiKey,
-  listUsers,
-  type User,
 } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { useI18n } from "@/lib/i18n"
@@ -96,7 +94,6 @@ export default function TokensPage() {
   const { t } = useI18n()
   const { user } = useAuth()
   const [tokens, setTokens] = useState<ApiKey[]>([])
-  const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(1)
 
@@ -124,9 +121,8 @@ export default function TokensPage() {
   async function loadTokens() {
     try {
       setLoading(true)
-      const [data, nextUsers] = await Promise.all([listApiKeys(), user?.is_admin ? listUsers() : Promise.resolve([])])
+      const data = await listApiKeys()
       setTokens(data || [])
-      setUsers(nextUsers)
     } catch (err) {
       toast({
         title: "Failed to load API keys",
@@ -311,7 +307,6 @@ export default function TokensPage() {
           <TableHeader>
             <TableRow>
               <TableHead>{t("Name")}</TableHead>
-              {user?.is_admin && <TableHead>{t("User")}</TableHead>}
               <TableHead>{t("Key")}</TableHead>
               <TableHead>{t("Status")}</TableHead>
               <TableHead>{t("Usage")}</TableHead>
@@ -332,13 +327,13 @@ export default function TokensPage() {
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={user?.is_admin ? 9 : 8} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
                   Loading...
                 </TableCell>
               </TableRow>
             ) : tokens.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={user?.is_admin ? 9 : 8} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
                   No API keys found. Create one to get started.
                 </TableCell>
               </TableRow>
@@ -346,7 +341,6 @@ export default function TokensPage() {
               visibleTokens.map((token) => (
                 <TableRow key={token.id}>
                   <TableCell className="font-medium">{token.name}</TableCell>
-                  {user?.is_admin && <TableCell>{users.find((item) => item.id === token.user_id)?.name ?? `User #${token.user_id}`}</TableCell>}
                   <TableCell>
                     <div className="flex items-center gap-2">
                       <code className="text-sm text-muted-foreground">

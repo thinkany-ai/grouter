@@ -43,10 +43,14 @@ func AdminOnly() gin.HandlerFunc {
 	}
 }
 
-// TokenAuth validates API keys for OpenAI-compatible relay endpoints.
+// TokenAuth validates API keys for the relay endpoints. Keys arrive as
+// "Authorization: Bearer" (OpenAI clients) or "x-api-key" (Anthropic clients).
 func TokenAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := extractBearerToken(c)
+		if key == "" {
+			key = strings.TrimSpace(c.GetHeader("x-api-key"))
+		}
 		if key == "" {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": map[string]string{"message": "missing API key", "type": "invalid_request_error"}})
 			c.Abort()

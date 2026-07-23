@@ -90,6 +90,18 @@
   .data-panel { @apply overflow-hidden rounded-xl border border-border bg-card; }
 }
 
+/* yace code editor tokens */
+.yace-tok--kw { color: oklch(0.5 0.2 264); }
+.yace-tok--str { color: oklch(0.52 0.12 150); }
+.yace-tok--url { color: oklch(0.52 0.12 150); }
+.yace-tok--num { color: oklch(0.55 0.15 45); }
+.yace-tok--com { color: var(--color-muted-foreground); font-style: italic; }
+.yace-tok--punc { color: var(--color-muted-foreground); }
+.dark .yace-tok--kw { color: oklch(0.75 0.14 264); }
+.dark .yace-tok--str { color: oklch(0.78 0.11 150); }
+.dark .yace-tok--url { color: oklch(0.78 0.11 150); }
+.dark .yace-tok--num { color: oklch(0.78 0.13 60); }
+
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: oklch(0.55 0.02 264 / 25%); background-clip: padding-box; }

@@ -93,6 +93,7 @@ func ImagesGenerations(c *gin.Context) {
 	}
 	apiKeyID, _ := c.Get("token_id")
 	apiKeyName, _ := c.Get("token_name")
+	requestID := ensureRequestID(c)
 
 	var req ImageRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -141,7 +142,7 @@ func ImagesGenerations(c *gin.Context) {
 			}
 
 			c.Data(http.StatusOK, "application/json", result.Raw)
-			logImageCall(req, &p, &atomic, route, result, apiKeyID, apiKeyName, appName, start)
+			logImageCall(req, &p, &atomic, route, result, apiKeyID, apiKeyName, appName, requestID, start)
 			return
 		}
 	}
@@ -177,12 +178,13 @@ func imageError(c *gin.Context, status int, msg string) {
 // logImageCall persists a CallLog for a successful image generation.
 // Cost = images × the atomic model's per-image price (plus token cost when
 // the upstream reports usage); charged uses the route's selling prices.
-func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderModel, route *model.ModelRoute, result *ImageResult, apiKeyID, apiKeyName any, appName string, start time.Time) {
+func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderModel, route *model.ModelRoute, result *ImageResult, apiKeyID, apiKeyName any, appName, requestID string, start time.Time) {
 	entry := &model.CallLog{
 		Model:              req.Model,
 		UpstreamModel:      atomic.UpstreamModel,
 		RouteName:          realRouteName(route),
 		CallType:           model.ModelTypeImage,
+		RequestID:          requestID,
 		ProviderID:         p.ID,
 		ProviderName:       p.Name,
 		ApiKeyID:           toInt(apiKeyID),

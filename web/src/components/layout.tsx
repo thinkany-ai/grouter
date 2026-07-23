@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Outlet, NavLink, useNavigate } from "react-router-dom"
 import { useAuth } from "@/lib/auth"
-import { Radio, Key, ScrollText, LogOut, Boxes, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, LayoutDashboard } from "lucide-react"
+import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, LayoutDashboard } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SettingsDialog } from "@/components/settings-dialog"
 import { useI18n } from "@/lib/i18n"
@@ -60,7 +60,7 @@ export function Layout() {
               {!collapsed && t("Providers")}
             </NavLink>
             <NavLink to="/models" className={navItemClass} title="Models">
-              <Boxes className="size-4 shrink-0" />
+              <Cpu className="size-4 shrink-0" />
               {!collapsed && t("Models")}
             </NavLink>
             <NavLink to="/routes" className={navItemClass} title="Routes">

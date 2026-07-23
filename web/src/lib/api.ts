@@ -163,7 +163,9 @@ export interface CallLog {
   api_key_name: string
   app_name: string
   call_type: string // "chat" or "image"
+  request_id: string
   stream: boolean
+  first_token_ms: number
   image_count: number
   image_price_micro_usd: number
   prompt_tokens: number

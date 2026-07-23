@@ -64,14 +64,14 @@ export default function RedemptionCodesPage() {
       setUsers(nextUsers)
     } catch (err) {
       toast({
-        title: "Failed to load billing data",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to load billing data"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
       setLoading(false)
     }
-  }, [toast])
+  }, [toast, t])
 
   useEffect(() => { load() }, [load])
   useEffect(() => () => {
@@ -89,7 +89,7 @@ export default function RedemptionCodesPage() {
   async function handleCreate() {
     const amountUSD = Number(amount)
     if (!Number.isFinite(amountUSD) || amountUSD <= 0) {
-      toast({ title: "Enter an amount greater than zero", variant: "destructive" })
+      toast({ title: t("Enter an amount greater than zero"), variant: "destructive" })
       return
     }
     setCreating(true)
@@ -100,8 +100,8 @@ export default function RedemptionCodesPage() {
       await load()
     } catch (err) {
       toast({
-        title: "Failed to create redemption code",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to create redemption code"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -115,7 +115,7 @@ export default function RedemptionCodesPage() {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch {
-      toast({ title: "Copy failed", description: "Copy the code manually and try again.", variant: "destructive" })
+      toast({ title: t("Copy failed"), description: t("Copy the code manually and try again."), variant: "destructive" })
     }
   }
 
@@ -130,7 +130,7 @@ export default function RedemptionCodesPage() {
         copiedCodeTimer.current = null
       }, 2000)
     } catch {
-      toast({ title: "Copy failed", description: "The redemption code could not be copied.", variant: "destructive" })
+      toast({ title: t("Copy failed"), description: t("The redemption code could not be copied."), variant: "destructive" })
     }
   }
 
@@ -152,16 +152,16 @@ export default function RedemptionCodesPage() {
         </div>
         <div className="flex items-center gap-2">
           <RefreshButton loading={loading} onRefresh={load} />
-          <Button onClick={() => setCreateOpen(true)}><Plus />Create code</Button>
+          <Button onClick={() => setCreateOpen(true)}><Plus />{t("Create code")}</Button>
         </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ["Wallet balance", formatMoney(totalWalletBalance)],
-          ["Available codes", availableCodes.length.toLocaleString()],
-          ["Issued value", formatMoney(issuedValue)],
-          ["Redeemed value", formatMoney(redeemedValue)],
+          [t("Wallet balance"), formatMoney(totalWalletBalance)],
+          [t("Available codes"), availableCodes.length.toLocaleString()],
+          [t("Issued value"), formatMoney(issuedValue)],
+          [t("Redeemed value"), formatMoney(redeemedValue)],
         ].map(([label, value]) => (
           <div key={label} className="rounded-xl border bg-card px-5 py-4">
             <p className="text-xs font-medium text-muted-foreground">{label}</p>
@@ -178,9 +178,9 @@ export default function RedemptionCodesPage() {
           </TableRow></TableHeader>
           <TableBody>
             {loading ? (
-              <TableRow><TableCell colSpan={6} className="h-28 text-center text-muted-foreground">Loading billing data…</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="h-28 text-center text-muted-foreground">{t("Loading billing data…")}</TableCell></TableRow>
             ) : codes.length === 0 ? (
-              <TableRow><TableCell colSpan={6} className="h-32 text-center text-muted-foreground">No redemption codes yet.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="h-32 text-center text-muted-foreground">{t("No redemption codes yet.")}</TableCell></TableRow>
             ) : visibleCodes.map((code) => {
               const redeemedBy = users.find((user) => user.id === code.redeemed_by_user_id)
               return <TableRow key={code.id}>
@@ -195,7 +195,7 @@ export default function RedemptionCodesPage() {
                         className="size-7 shrink-0"
                         onClick={() => copyAvailableCode(code)}
                         aria-label={copiedCodeID === code.id ? "Redemption code copied" : "Copy redemption code"}
-                        title={copiedCodeID === code.id ? "Copied" : "Copy code"}
+                        title={copiedCodeID === code.id ? t("Copied") : t("Copy code")}
                       >
                         {copiedCodeID === code.id
                           ? <Check className="size-3.5 text-emerald-600" />
@@ -205,8 +205,8 @@ export default function RedemptionCodesPage() {
                   </div>
                 </TableCell>
                 <TableCell className="font-mono tabular-nums">{formatMoney(code.amount_micro_usd)}</TableCell>
-                <TableCell><Badge variant={code.redeemed_at ? "secondary" : code.status === 1 ? "default" : "outline"}>{code.redeemed_at ? "Redeemed" : code.status === 1 ? "Available" : "Disabled"}</Badge></TableCell>
-                <TableCell>{redeemedBy?.name || (code.redeemed_by_user_id ? `User #${code.redeemed_by_user_id}` : "—")}</TableCell>
+                <TableCell><Badge variant={code.redeemed_at ? "secondary" : code.status === 1 ? "default" : "outline"}>{code.redeemed_at ? t("Redeemed") : code.status === 1 ? t("Available") : t("Disabled")}</Badge></TableCell>
+                <TableCell>{redeemedBy?.name || (code.redeemed_by_user_id ? `${t("User")} #${code.redeemed_by_user_id}` : "—")}</TableCell>
                 <TableCell className="whitespace-nowrap">{formatDate(code.created_at)}</TableCell>
                 <TableCell className="whitespace-nowrap">{formatDate(code.redeemed_at)}</TableCell>
               </TableRow>
@@ -219,12 +219,12 @@ export default function RedemptionCodesPage() {
       <Dialog open={createOpen} onOpenChange={closeCreateDialog}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{createdCode ? "Redemption code created" : "Create redemption code"}</DialogTitle>
-            <DialogDescription>{createdCode ? "Copy this code now. Only its hash is stored, so the full code cannot be shown again." : "Set the USD credit added to the user wallet that redeems this code."}</DialogDescription>
+            <DialogTitle>{createdCode ? t("Redemption code created") : t("Create redemption code")}</DialogTitle>
+            <DialogDescription>{createdCode ? t("Copy this code now. Only its hash is stored, so the full code cannot be shown again.") : t("Set the USD credit added to the user wallet that redeems this code.")}</DialogDescription>
           </DialogHeader>
           {createdCode ? (
             <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4">
-              <div className="mb-2 flex items-center gap-2 text-xs font-medium text-emerald-700"><Ticket className="size-4" />One-time code</div>
+              <div className="mb-2 flex items-center gap-2 text-xs font-medium text-emerald-700"><Ticket className="size-4" />{t("One-time code")}</div>
               <div className="flex items-center gap-2">
                 <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-lg bg-background px-3 py-3 text-sm font-semibold">{createdCode}</code>
                 <Button variant="outline" size="icon" onClick={copyCode} aria-label="Copy redemption code">{copied ? <Check /> : <Copy />}</Button>
@@ -232,14 +232,14 @@ export default function RedemptionCodesPage() {
             </div>
           ) : (
             <div className="grid gap-2 py-2">
-              <Label htmlFor="code-amount">Credit amount (USD)</Label>
+              <Label htmlFor="code-amount">{t("Credit amount (USD)")}</Label>
               <Input id="code-amount" type="number" min="0.01" step="0.01" inputMode="decimal" placeholder="10.00" value={amount} onChange={(event) => setAmount(event.target.value)} autoFocus />
             </div>
           )}
           <DialogFooter>
-            {createdCode ? <Button onClick={() => closeCreateDialog(false)}>Done</Button> : <>
-              <Button variant="outline" onClick={() => closeCreateDialog(false)}>Cancel</Button>
-              <Button onClick={handleCreate} disabled={creating || !amount}>{creating ? "Creating…" : "Create code"}</Button>
+            {createdCode ? <Button onClick={() => closeCreateDialog(false)}>{t("Done")}</Button> : <>
+              <Button variant="outline" onClick={() => closeCreateDialog(false)}>{t("Cancel")}</Button>
+              <Button onClick={handleCreate} disabled={creating || !amount}>{creating ? t("Creating…") : t("Create code")}</Button>
             </>}
           </DialogFooter>
         </DialogContent>

@@ -57,5 +57,12 @@ func SetupRouter() *gin.Engine {
 		v1.POST("/images/generations", relay.ImagesGenerations)
 		v1.GET("/models", relay.ListModels)
 	}
+
+	// Anthropic Messages API surface: same keys, routing and billing,
+	// requests and responses in Anthropic's native format
+	anthropicV1 := r.Group("/api/anthropic/v1", TokenAuth())
+	{
+		anthropicV1.POST("/messages", relay.AnthropicMessages)
+	}
 	return r
 }

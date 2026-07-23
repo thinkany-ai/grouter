@@ -11,7 +11,9 @@ import (
 )
 
 func ListApiKeys(c *gin.Context) {
-	apiKeys, err := model.GetApiKeys(c.GetInt("user_id"), c.GetBool("is_admin"))
+	// Workspace views are always self-scoped: admins see the same page as
+	// everyone else, listing only their own keys
+	apiKeys, err := model.GetApiKeys(c.GetInt("user_id"), false)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

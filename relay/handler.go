@@ -2,11 +2,14 @@ package relay
 
 import (
 	"bytes"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"math/rand"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +25,7 @@ func ChatCompletions(c *gin.Context) {
 	}
 	apiKeyID, _ := c.Get("token_id")
 	apiKeyName, _ := c.Get("token_name")
+	requestID := ensureRequestID(c)
 
 	var req ChatRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -100,6 +104,7 @@ func ChatCompletions(c *gin.Context) {
 					go model.CreateCallLog(&model.CallLog{
 						Model: req.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
 						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, Stream: true,
+						RequestID: requestID, FirstTokenMs: cw.firstTokenMs(start),
 						DurationMs: time.Since(start).Milliseconds(),
 						Status:     "error", ErrorMessage: "stream interrupted: " + err.Error(),
 						ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
@@ -111,6 +116,7 @@ func ChatCompletions(c *gin.Context) {
 				logCall(callLogParams{
 					req: req, upstreamModel: upstreamModel, provider: &p,
 					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+					requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
 					stream: true, usage: usage, finishReason: cw.finishReason,
 					start: start, atomic: &atomic, route: route,
 				})
@@ -133,6 +139,7 @@ func ChatCompletions(c *gin.Context) {
 			logCall(callLogParams{
 				req: req, upstreamModel: upstreamModel, provider: &p,
 				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+				requestID: requestID,
 				stream: false, usage: resp.Usage, finishReason: finishReason,
 				start: start, atomic: &atomic, route: route,
 			})
@@ -155,6 +162,7 @@ func ChatCompletions(c *gin.Context) {
 	go model.CreateCallLog(&model.CallLog{
 		Model:        req.Model,
 		AppName:      appName,
+		RequestID:    requestID,
 		Stream:       req.Stream,
 		DurationMs:   time.Since(start).Milliseconds(),
 		Status:       "error",
@@ -162,6 +170,21 @@ func ChatCompletions(c *gin.Context) {
 		ApiKeyID:     toInt(apiKeyID),
 		ApiKeyName:   toString(apiKeyName),
 	})
+}
+
+// ensureRequestID returns the client's X-Request-Id or generates one, and
+// echoes it on the response for tracing.
+func ensureRequestID(c *gin.Context) string {
+	id := strings.TrimSpace(c.GetHeader("X-Request-Id"))
+	if id == "" {
+		b := make([]byte, 12)
+		cryptorand.Read(b)
+		id = "req_" + hex.EncodeToString(b)
+	} else if len(id) > 64 {
+		id = id[:64]
+	}
+	c.Header("X-Request-Id", id)
+	return id
 }
 
 // callLogParams bundles everything needed to persist a successful call's CallLog
@@ -172,10 +195,12 @@ type callLogParams struct {
 	apiKeyID      any
 	apiKeyName    any
 	appName       string
+	requestID     string
 	stream        bool
 	usage         *Usage
 	finishReason  string
 	start         time.Time
+	firstTokenMs  int64                // time to first streamed byte; 0 for non-streaming
 	atomic        *model.ProviderModel // cost prices
 	route         *model.ModelRoute    // selling prices
 }
@@ -194,7 +219,9 @@ func logCall(p callLogParams) {
 		ApiKeyID:      toInt(p.apiKeyID),
 		ApiKeyName:    toString(p.apiKeyName),
 		AppName:       p.appName,
+		RequestID:     p.requestID,
 		Stream:        p.stream,
+		FirstTokenMs:  p.firstTokenMs,
 		FinishReason:  p.finishReason,
 		DurationMs:    elapsed.Milliseconds(),
 		Status:        "success",
@@ -418,12 +445,22 @@ func weightedShuffle(providers []model.Provider) []model.Provider {
 type commitWriter struct {
 	c            *gin.Context
 	committed    bool
+	firstByteAt  time.Time
 	finishReason string
+}
+
+// firstTokenMs returns the time from start to the first streamed byte.
+func (w *commitWriter) firstTokenMs(start time.Time) int64 {
+	if w.firstByteAt.IsZero() {
+		return 0
+	}
+	return w.firstByteAt.Sub(start).Milliseconds()
 }
 
 func (w *commitWriter) Write(p []byte) (int, error) {
 	if !w.committed {
 		w.committed = true
+		w.firstByteAt = time.Now()
 		w.c.Header("Content-Type", "text/event-stream")
 		w.c.Header("Cache-Control", "no-cache")
 		w.c.Header("Connection", "keep-alive")
