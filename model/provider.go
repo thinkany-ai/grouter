@@ -31,8 +31,12 @@ const (
 )
 
 type Provider struct {
-	ID                       int            `json:"id" gorm:"primaryKey;autoIncrement"`
+	ID int `json:"id" gorm:"primaryKey;autoIncrement"`
+	// UserID is the owner; 0 = platform (admin-managed). Future BYOK users
+	// bring their own upstream keys as user-owned providers.
+	UserID                   int            `json:"user_id" gorm:"not null;default:0;index"`
 	Name                     string         `json:"name" gorm:"size:128;not null"`
+	DisplayName              string         `json:"display_name" gorm:"size:255"`           // optional human-friendly label
 	Type                     int            `json:"type" gorm:"not null"`                   // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom
 	APIType                  string         `json:"api_type" gorm:"size:32;default:openai"` // "openai" or "anthropic"
 	Key                      string         `json:"key" gorm:"size:1024;not null"`          // provider API key, encrypted at rest when security.encryption_key is set
@@ -168,7 +172,9 @@ func (p *Provider) DefaultBaseURL() string {
 // SafeProvider returns provider info without exposing the API key
 type SafeProvider struct {
 	ID                       int            `json:"id"`
+	UserID                   int            `json:"user_id"`
 	Name                     string         `json:"name"`
+	DisplayName              string         `json:"display_name"`
 	Type                     int            `json:"type"`
 	APIType                  string         `json:"api_type"`
 	BaseURL                  string         `json:"base_url"`
@@ -187,7 +193,9 @@ type SafeProvider struct {
 func (p *Provider) Safe() SafeProvider {
 	return SafeProvider{
 		ID:                       p.ID,
+		UserID:                   p.UserID,
 		Name:                     p.Name,
+		DisplayName:              p.DisplayName,
 		Type:                     p.Type,
 		APIType:                  p.APIType,
 		BaseURL:                  p.BaseURL,

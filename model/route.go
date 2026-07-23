@@ -1,18 +1,20 @@
 package model
 
 import (
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ModelRoute is a public model: the name callers use, its selling prices,
 // and the set of atomic provider models it load-balances across.
 // Prices are micro-USD (per 1M tokens for text, per image for images).
 type ModelRoute struct {
-	ID                      int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	PublicModel             string `json:"public_model" gorm:"size:255;not null;uniqueIndex"`
+	ID int `json:"id" gorm:"primaryKey;autoIncrement"`
+	// UserID is the owner; 0 = platform. Public names are unique per owner.
+	UserID                  int    `json:"user_id" gorm:"not null;default:0;uniqueIndex:idx_route_public_model"`
+	PublicModel             string `json:"public_model" gorm:"size:255;not null;uniqueIndex:idx_route_public_model"`
 	DisplayName             string `json:"display_name" gorm:"size:255"` // optional human-friendly label
 	ModelType               string `json:"model_type" gorm:"size:32;not null;default:chat;index"`
 	InputPriceMicroUSDPerM  int64  `json:"input_price_micro_usd_per_m" gorm:"not null;default:0"`
@@ -90,7 +92,9 @@ func GetModelRouteByID(id int) (*ModelRoute, error) {
 // usable members (member, atomic model and provider all enabled).
 func GetEnabledRoute(publicModel string) (*ModelRoute, error) {
 	var r ModelRoute
-	err := DB.Where("public_model = ? AND status = 1", publicModel).
+	// user_id = 0: only the platform namespace is publicly routable for now;
+	// per-user resolution arrives with BYOK
+	err := DB.Where("public_model = ? AND status = 1 AND user_id = 0", publicModel).
 		Preload("Members", "status = 1").
 		Preload("Members.ProviderModel", "status = 1").
 		Preload("Members.ProviderModel.Provider", "status = 1").
@@ -138,16 +142,30 @@ func DeleteModelRoute(id int) error {
 	})
 }
 
-// provisionDefaultRoute exposes a newly-created atomic model through the
-// public Route namespace. A pre-existing route always wins and is left
-// untouched: administrators remain in full control of its members and price.
-// The decision is recorded on the model so deleting a route is durable.
-func provisionDefaultRoute(tx *gorm.DB, m *ProviderModel) error {
-	if m.RouteProvisioned || m.Status != 1 || m.Name == "" {
-		return nil
+// ResolveEnabledRoute resolves a caller-visible model name. An enabled route
+// with this public name always wins; otherwise an enabled atomic model with
+// this name (on an enabled provider) is served directly through a synthetic
+// single-member route billed at the model's configured prices. Routes are
+// therefore only needed for load balancing, failover, or custom selling
+// prices — a plain model is callable as soon as it is configured.
+func ResolveEnabledRoute(name string) (*ModelRoute, error) {
+	r, err := GetEnabledRoute(name)
+	if err == nil {
+		return r, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
 	}
 
-	route := ModelRoute{
+	var m ProviderModel
+	if err := DB.Where("model_name = ? AND status = 1 AND user_id = 0", name).
+		Preload("Provider", "status = 1").First(&m).Error; err != nil {
+		return nil, err
+	}
+	if m.Provider.ID == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &ModelRoute{
 		PublicModel:                  m.Name,
 		DisplayName:                  m.DisplayName,
 		ModelType:                    m.ModelType,
@@ -156,45 +174,11 @@ func provisionDefaultRoute(tx *gorm.DB, m *ProviderModel) error {
 		CachedInputPriceMicroUSDPerM: m.CachedInputPriceMicroUSDPerM,
 		ImagePriceMicroUSD:           m.ImagePriceMicroUSD,
 		Status:                       1,
-	}
-	result := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "public_model"}},
-		DoNothing: true,
-	}).Create(&route)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 1 {
-		member := ModelRouteMember{
-			ModelRouteID: route.ID, ProviderModelID: m.ID,
+		Members: []ModelRouteMember{{
+			ProviderModelID: m.ID, ProviderModel: m,
 			Priority: 0, Weight: 1, Status: 1,
-		}
-		if err := tx.Create(&member).Error; err != nil {
-			return err
-		}
-	}
-
-	m.RouteProvisioned = true
-	return tx.Model(&ProviderModel{}).Where("id = ?", m.ID).
-		Update("route_provisioned", true).Error
-}
-
-// provisionExistingDefaultRoutes performs the one-time upgrade for atomic
-// models created before the public Route-only namespace was introduced.
-func provisionExistingDefaultRoutes() error {
-	var models []ProviderModel
-	if err := DB.Where("route_provisioned = ? AND status = 1", false).
-		Order("id ASC").Find(&models).Error; err != nil {
-		return err
-	}
-	for i := range models {
-		if err := DB.Transaction(func(tx *gorm.DB) error {
-			return provisionDefaultRoute(tx, &models[i])
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+		}},
+	}, nil
 }
 
 // migrateLegacyRoutes converts pre-route provider_models rows (which carried

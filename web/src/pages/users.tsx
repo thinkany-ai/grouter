@@ -31,9 +31,9 @@ export default function UsersPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try { setUsers(await listUsers()) }
-    catch (err) { toast({ title: "Failed to load users", description: err instanceof Error ? err.message : "Unknown error", variant: "destructive" }) }
+    catch (err) { toast({ title: t("Failed to load users"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" }) }
     finally { setLoading(false) }
-  }, [toast])
+  }, [toast, t])
 
   useEffect(() => { load() }, [load])
 
@@ -45,10 +45,10 @@ export default function UsersPage() {
       setName("")
       setPassword("")
       setOpen(false)
-      toast({ title: "User created", description: `${name.trim()} can now sign in.` })
+      toast({ title: t("User created"), description: t("{name} can now sign in.", { name: name.trim() }) })
       await load()
     } catch (err) {
-      toast({ title: "Failed to create user", description: err instanceof Error ? err.message : "Unknown error", variant: "destructive" })
+      toast({ title: t("Failed to create user"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
     } finally { setCreating(false) }
   }
 
@@ -64,21 +64,21 @@ export default function UsersPage() {
   return <div className="space-y-6">
     <div className="flex items-end justify-between gap-4">
       <div><h1 className="text-2xl font-bold tracking-tight">{t("Users")}</h1><p className="text-muted-foreground">{t("Create sign-in accounts and manage their wallet access.")}</p></div>
-      <div className="flex items-center gap-2"><RefreshButton loading={loading} onRefresh={load} /><Button onClick={() => setOpen(true)}><Plus />Add user</Button></div>
+      <div className="flex items-center gap-2"><RefreshButton loading={loading} onRefresh={load} /><Button onClick={() => setOpen(true)}><Plus />{t("Add user")}</Button></div>
     </div>
     <div className="data-panel"><Table>
       <TableHeader><TableRow><TableHead>{t("Username")}</TableHead><TableHead>{t("Role")}</TableHead><TableHead>{t("Wallet")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead>{t("Created")}</TableHead></TableRow></TableHeader>
-      <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">Loading users…</TableCell></TableRow> : users.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">No users found.</TableCell></TableRow> : visibleUsers.map((user) => <TableRow key={user.id}>
-        <TableCell className="font-medium">{user.username}</TableCell><TableCell><Badge variant={user.is_admin ? "outline" : "secondary"}>{user.is_admin ? "Administrator" : "User"}</Badge></TableCell>
+      <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">{t("Loading users…")}</TableCell></TableRow> : users.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">{t("No users found.")}</TableCell></TableRow> : visibleUsers.map((user) => <TableRow key={user.id}>
+        <TableCell className="font-medium">{user.username}</TableCell><TableCell><Badge variant={user.is_admin ? "outline" : "secondary"}>{user.is_admin ? t("Administrator") : t("User")}</Badge></TableCell>
         <TableCell className="font-mono font-medium tabular-nums">{formatMoney(user.wallet_balance_micro_usd)}</TableCell>
-        <TableCell><Badge variant={user.status === 1 ? "default" : "secondary"}>{user.status === 1 ? "Enabled" : "Disabled"}</Badge></TableCell>
+        <TableCell><Badge variant={user.status === 1 ? "default" : "secondary"}>{user.status === 1 ? t("Enabled") : t("Disabled")}</Badge></TableCell>
         <TableCell>{new Date(user.created_at).toLocaleDateString()}</TableCell>
       </TableRow>)}</TableBody>
     </Table></div>
     <DataPagination page={currentPage} total={users.length} loading={loading} onPageChange={setPage} />
-    <Dialog open={open} onOpenChange={setDialog}><DialogContent><DialogHeader><DialogTitle>Create user</DialogTitle><DialogDescription>Create a login account with its own API keys, logs, and wallet.</DialogDescription></DialogHeader>
-      <div className="grid gap-4 py-2"><div className="grid gap-2"><Label htmlFor="user-name">Username</Label><Input id="user-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="acme_team" autoComplete="off" autoFocus /></div><div className="grid gap-2"><Label htmlFor="user-password">Login password</Label><Input id="user-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters" autoComplete="new-password" /><p className="text-xs text-muted-foreground">Use 8–72 characters.</p></div></div>
-      <DialogFooter><Button variant="outline" onClick={() => setDialog(false)}>Cancel</Button><Button onClick={handleCreate} disabled={creating || !name.trim() || password.length < 8}>{creating ? "Creating…" : "Create user"}</Button></DialogFooter>
+    <Dialog open={open} onOpenChange={setDialog}><DialogContent><DialogHeader><DialogTitle>{t("Create user")}</DialogTitle><DialogDescription>{t("Create a login account with its own API keys, logs, and wallet.")}</DialogDescription></DialogHeader>
+      <div className="grid gap-4 py-2"><div className="grid gap-2"><Label htmlFor="user-name">{t("Username")}</Label><Input id="user-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="acme_team" autoComplete="off" autoFocus /></div><div className="grid gap-2"><Label htmlFor="user-password">{t("Login password")}</Label><Input id="user-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t("At least 8 characters")} autoComplete="new-password" /><p className="text-xs text-muted-foreground">{t("Use 8–72 characters.")}</p></div></div>
+      <DialogFooter><Button variant="outline" onClick={() => setDialog(false)}>{t("Cancel")}</Button><Button onClick={handleCreate} disabled={creating || !name.trim() || password.length < 8}>{creating ? t("Creating…") : t("Create user")}</Button></DialogFooter>
     </DialogContent></Dialog>
   </div>
 }

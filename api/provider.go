@@ -37,6 +37,7 @@ func GetProvider(c *gin.Context) {
 
 type CreateProviderRequest struct {
 	Name                     string   `json:"name" binding:"required"`
+	DisplayName              string   `json:"display_name"`
 	Type                     int      `json:"type" binding:"required"`
 	APIType                  string   `json:"api_type"`
 	Key                      string   `json:"key" binding:"required"`
@@ -64,6 +65,7 @@ func CreateProvider(c *gin.Context) {
 
 	p := &model.Provider{
 		Name:                     req.Name,
+		DisplayName:              req.DisplayName,
 		Type:                     req.Type,
 		APIType:                  apiType,
 		Key:                      req.Key,
@@ -89,6 +91,7 @@ func CreateProvider(c *gin.Context) {
 
 type UpdateProviderRequest struct {
 	Name                     *string  `json:"name"`
+	DisplayName              *string  `json:"display_name"`
 	Type                     *int     `json:"type"`
 	APIType                  *string  `json:"api_type"`
 	Key                      *string  `json:"key"`
@@ -123,6 +126,9 @@ func UpdateProvider(c *gin.Context) {
 
 	if req.Name != nil {
 		p.Name = *req.Name
+	}
+	if req.DisplayName != nil {
+		p.DisplayName = *req.DisplayName
 	}
 	if req.Type != nil {
 		p.Type = *req.Type

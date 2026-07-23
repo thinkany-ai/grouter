@@ -3,6 +3,7 @@
 export interface Provider {
   id: number
   name: string
+  display_name: string
   type: number // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom, 6=OpenRouter, 7=fal.ai
   api_type: string // "openai" or "anthropic"
   base_url: string
@@ -20,6 +21,7 @@ export interface Provider {
 
 export interface CreateProviderRequest {
   name: string
+  display_name?: string
   type: number
   api_type?: string
   key: string
@@ -35,6 +37,7 @@ export interface CreateProviderRequest {
 
 export interface UpdateProviderRequest {
   name?: string
+  display_name?: string
   type?: number
   api_type?: string
   key?: string

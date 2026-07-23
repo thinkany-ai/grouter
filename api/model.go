@@ -14,7 +14,7 @@ import (
 // Routing (public name, load balancing, selling prices) lives on routes.
 type ProviderModelRequest struct {
 	ProviderID              int    `json:"provider_id" binding:"required"`
-	Name                    string `json:"name" binding:"required"` // required, unique per provider
+	Name                    string `json:"name" binding:"required"` // required, globally unique
 	DisplayName             string `json:"display_name"`            // optional human-friendly label
 	UpstreamModel           string `json:"upstream_model" binding:"required"`
 	ModelType               string `json:"model_type"` // "chat" (default) or "image"
@@ -64,7 +64,7 @@ func CreateProviderModel(c *gin.Context) {
 	m := &model.ProviderModel{ProviderID: req.ProviderID, Name: req.Name, DisplayName: req.DisplayName, UpstreamModel: req.UpstreamModel, ModelType: modelType, InputPriceMicroUSDPerM: req.InputPriceMicroUSDPerM, OutputPriceMicroUSDPerM: req.OutputPriceMicroUSDPerM, CachedInputPriceMicroUSDPerM: req.CachedInputPriceMicroUSDPerM, ImagePriceMicroUSD: req.ImagePriceMicroUSD, ExtraParams: req.ExtraParams, Status: status}
 	if err := model.CreateProviderModel(m); err != nil {
 		if isDuplicateKeyErr(err) {
-			c.JSON(http.StatusConflict, gin.H{"error": "a model with this name already exists for this provider"})
+			c.JSON(http.StatusConflict, gin.H{"error": "a model with this name already exists"})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -112,7 +112,7 @@ func UpdateProviderModel(c *gin.Context) {
 	}
 	if err := model.UpdateProviderModel(m); err != nil {
 		if isDuplicateKeyErr(err) {
-			c.JSON(http.StatusConflict, gin.H{"error": "a model with this name already exists for this provider"})
+			c.JSON(http.StatusConflict, gin.H{"error": "a model with this name already exists"})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

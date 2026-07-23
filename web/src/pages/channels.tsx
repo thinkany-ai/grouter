@@ -49,26 +49,29 @@ import {
   Loader2,
   CheckCircle2,
   XCircle,
+  Copy,
+  Check,
 } from "lucide-react"
 
 interface ProviderPreset {
   label: string
+  name: string // lowercase default for the name field
   api_type: string
   base_url: string
   test_model: string
 }
 
-// Built-in presets: picking a type auto-fills name, API type, base URL and
-// the default test model
+// Built-in presets: picking a type auto-fills name, display name, API type,
+// base URL and the default test model
 const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
-  1: { label: "OpenAI", api_type: "openai", base_url: "https://api.openai.com/v1", test_model: "gpt-5.6-sol" },
-  2: { label: "Anthropic", api_type: "anthropic", base_url: "https://api.anthropic.com", test_model: "claude-sonnet-5" },
-  8: { label: "DeepSeek", api_type: "openai", base_url: "https://api.deepseek.com", test_model: "deepseek-v4-flash" },
-  9: { label: "MiniMax Token Plan", api_type: "anthropic", base_url: "https://api.minimax.io/anthropic", test_model: "MiniMax-M3" },
-  10: { label: "GLM Coding Plan", api_type: "anthropic", base_url: "https://api.z.ai/api/anthropic", test_model: "GLM-5.2" },
-  7: { label: "Fal", api_type: "other", base_url: "https://fal.run", test_model: "fal-ai/flux/schnell" },
-  6: { label: "OpenRouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "xiaomi/mimo-v2.5" },
-  5: { label: "Custom", api_type: "openai", base_url: "", test_model: "" },
+  1: { label: "OpenAI", name: "openai", api_type: "openai", base_url: "https://api.openai.com/v1", test_model: "gpt-5.6-sol" },
+  2: { label: "Anthropic", name: "anthropic", api_type: "anthropic", base_url: "https://api.anthropic.com", test_model: "claude-sonnet-5" },
+  8: { label: "DeepSeek", name: "deepseek", api_type: "openai", base_url: "https://api.deepseek.com", test_model: "deepseek-v4-flash" },
+  9: { label: "MiniMax Token Plan", name: "minimax", api_type: "anthropic", base_url: "https://api.minimax.io/anthropic", test_model: "MiniMax-M3" },
+  10: { label: "GLM Coding Plan", name: "glm", api_type: "anthropic", base_url: "https://api.z.ai/api/anthropic", test_model: "GLM-5.2" },
+  7: { label: "Fal", name: "fal", api_type: "other", base_url: "https://fal.run", test_model: "fal-ai/flux/schnell" },
+  6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
+  5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
 const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 5]
 
@@ -104,6 +107,7 @@ const testEndpointFor = (baseUrl: string, apiType: string, testModel: string) =>
 
 interface ChannelFormState {
   name: string
+  display_name: string
   type: number
   api_type: string
   key: string
@@ -113,6 +117,7 @@ interface ChannelFormState {
 
 const emptyForm: ChannelFormState = {
   name: "",
+  display_name: "",
   type: 1,
   api_type: "openai",
   key: "",
@@ -143,6 +148,17 @@ export default function ProvidersPage() {
   const [testResults, setTestResults] = useState<TestProviderResponse | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
 
+  const [copiedName, setCopiedName] = useState<string | null>(null)
+  const copyName = async (name: string) => {
+    try {
+      await navigator.clipboard.writeText(name)
+      setCopiedName(name)
+      setTimeout(() => setCopiedName(c => (c === name ? null : c)), 1500)
+    } catch {
+      toast({ title: t("Copy failed"), variant: "destructive" })
+    }
+  }
+
   const fetchChannels = async () => {
     try {
       setLoading(true)
@@ -166,7 +182,7 @@ export default function ProvidersPage() {
   const openCreateDialog = () => {
     setEditingChannel(null)
     const preset = PROVIDER_PRESETS[emptyForm.type]
-    setForm({ ...emptyForm, name: preset.label, api_type: preset.api_type, base_url: preset.base_url, test_model: preset.test_model })
+    setForm({ ...emptyForm, name: preset.name, display_name: preset.label, api_type: preset.api_type, base_url: preset.base_url, test_model: preset.test_model })
     setTestResults(null)
     setTestError(null)
     setDialogOpen(true)
@@ -176,6 +192,7 @@ export default function ProvidersPage() {
     setEditingChannel(channel)
     setForm({
       name: channel.name,
+      display_name: channel.display_name || "",
       type: channel.type,
       api_type: channel.api_type,
       key: "",
@@ -203,6 +220,7 @@ export default function ProvidersPage() {
       if (editingChannel) {
         const req: UpdateProviderRequest = {
           name: form.name,
+          display_name: form.display_name,
           type: form.type,
           api_type: form.api_type,
           base_url: form.base_url,
@@ -220,6 +238,7 @@ export default function ProvidersPage() {
         }
         const req: CreateProviderRequest = {
           name: form.name,
+          display_name: form.display_name,
           type: form.type,
           api_type: form.api_type,
           key: form.key,
@@ -336,32 +355,38 @@ export default function ProvidersPage() {
           <TableHeader>
             <TableRow>
               <TableHead>{t("Name")}</TableHead>
-              <TableHead>{t("Type")}</TableHead>
               <TableHead>{t("API Type")}</TableHead>
               <TableHead>{t("Base URL")}</TableHead>
               <TableHead>{t("Status")}</TableHead>
-              <TableHead className="text-right">{t("Actions")}</TableHead>
+              <TableHead>{t("Actions")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={6} className="h-28 text-center text-muted-foreground">
+                <TableCell colSpan={5} className="h-28 text-center text-muted-foreground">
                   {t("Loading providers…")}
                 </TableCell>
               </TableRow>
             ) : channels.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
+                <TableCell colSpan={5} className="h-32 text-center text-muted-foreground">
                   {t('No providers yet. Click "Add Provider" to create one.')}
                 </TableCell>
               </TableRow>
             ) : (
             visibleChannels.map((channel) => (
               <TableRow key={channel.id}>
-                <TableCell className="font-medium">{channel.name}</TableCell>
                 <TableCell>
-                  {TYPE_LABELS[channel.type] || `Unknown (${channel.type})`}
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium">{channel.name}</span>
+                    <button type="button" onClick={() => copyName(channel.name)} className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground" title={t("Copy name")} aria-label="Copy name">
+                      {copiedName === channel.name ? <Check className="h-3.5 w-3.5 text-emerald-600"/> : <Copy className="h-3.5 w-3.5"/>}
+                    </button>
+                  </div>
+                  {channel.display_name && channel.display_name !== channel.name && (
+                    <div className="mt-0.5 text-xs text-muted-foreground">{channel.display_name}</div>
+                  )}
                 </TableCell>
                 <TableCell>{apiTypeLabel(channel.api_type)}</TableCell>
                 <TableCell className="font-mono text-xs text-muted-foreground">
@@ -380,8 +405,8 @@ export default function ProvidersPage() {
                     </Badge>
                   </button>
                 </TableCell>
-                <TableCell className="text-right">
-                  <div className="flex items-center justify-end gap-1">
+                <TableCell>
+                  <div className="flex items-center gap-1">
                     <Button
                       variant="ghost"
                       size="icon"
@@ -431,7 +456,8 @@ export default function ProvidersPage() {
                     setForm((f) => ({
                       ...f,
                       type,
-                      name: type === 5 ? f.name : preset?.label ?? f.name,
+                      name: type === 5 ? f.name : preset?.name ?? f.name,
+                      display_name: type === 5 ? f.display_name : preset?.label ?? f.display_name,
                       api_type: preset?.api_type ?? f.api_type,
                       base_url: preset?.base_url ?? f.base_url,
                       test_model: preset?.test_model ?? f.test_model,
@@ -480,16 +506,32 @@ export default function ProvidersPage() {
               </div>
             </div>
 
-            <div className="grid gap-2">
-              <Label htmlFor="name">{t("Provider Name")}</Label>
-              <Input
-                id="name"
-                value={form.name}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, name: e.target.value }))
-                }
-                placeholder={t("My Provider")}
-              />
+            <div className="grid grid-cols-2 gap-4">
+              <div className="grid gap-2">
+                <Label htmlFor="name">{t("Provider Name")}</Label>
+                <Input
+                  id="name"
+                  value={form.name}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, name: e.target.value }))
+                  }
+                  placeholder="my-provider"
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="display_name">
+                  {t("Display name")}{" "}
+                  <span className="font-normal text-muted-foreground">({t("optional")})</span>
+                </Label>
+                <Input
+                  id="display_name"
+                  value={form.display_name}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, display_name: e.target.value }))
+                  }
+                  placeholder={t("My Provider")}
+                />
+              </div>
             </div>
 
 
@@ -536,7 +578,7 @@ export default function ProvidersPage() {
                 {t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost.")}
               </p>
               <p className="text-xs text-muted-foreground">
-                {t("Test endpoint:")} <span className="font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model)}</span>
+                {t("Test endpoint:")} <span className="break-all font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model)}</span>
               </p>
             </div>
 
@@ -546,9 +588,9 @@ export default function ProvidersPage() {
             {/* Test result / validation errors shown inline, left of the buttons */}
             <div className="min-w-0 flex-1 self-center text-left">
               {testError ? (
-                <div className="flex items-start gap-1.5 text-red-600">
+                <div className="flex min-w-0 items-start gap-1.5 text-red-600">
                   <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="text-sm">{testError}</span>
+                  <span className="min-w-0 break-all text-sm">{testError}</span>
                 </div>
               ) : testResults?.results[0] ? (
                 testResults.results[0].success ? (
@@ -557,9 +599,9 @@ export default function ProvidersPage() {
                     {t("Test passed")}
                   </span>
                 ) : (
-                  <div className="flex items-start gap-1.5 text-red-600">
+                  <div className="flex min-w-0 items-start gap-1.5 text-red-600">
                     <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span className="max-h-16 overflow-y-auto break-words font-mono text-xs leading-relaxed">
+                    <span className="max-h-16 min-w-0 overflow-y-auto break-all font-mono text-xs leading-relaxed">
                       {testResults.results[0].error || t("Test failed")}
                     </span>
                   </div>

@@ -267,11 +267,11 @@ func extractStreamFinishReason(data []byte) string {
 	return finishReason
 }
 
-// resolveRoute maps the caller-visible model name to the single public model
-// namespace. Atomic models are implementation details and are never directly
-// addressable through the public relay API.
+// resolveRoute maps the caller-visible model name to a route. An enabled
+// route with this name wins; otherwise an enabled atomic model with this
+// name is served directly (billed at its configured prices).
 func resolveRoute(name string) (*model.ModelRoute, error) {
-	return model.GetEnabledRoute(name)
+	return model.ResolveEnabledRoute(name)
 }
 
 // routeType normalizes a route's model type; legacy empty means chat
@@ -443,8 +443,27 @@ func ListModels(c *gin.Context) {
 	}
 
 	for _, r := range routes {
-		if r.Status == 1 && routeHasUsableMember(&r) {
+		if r.Status != 1 {
+			continue
+		}
+		if routeHasUsableMember(&r) {
 			add(r.PublicModel)
+		} else {
+			// An enabled route shadows same-named models even when it has no
+			// usable member, so don't list the name at all
+			seen[r.PublicModel] = true
+		}
+	}
+
+	// Models not shadowed by a route are directly callable by name
+	providerModels, err := model.GetAllProviderModels()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	for _, m := range providerModels {
+		if m.Status == 1 && m.Provider.Status == 1 {
+			add(m.Name)
 		}
 	}
 

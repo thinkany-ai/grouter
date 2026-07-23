@@ -35,6 +35,10 @@ func InitDB() {
 	DB.Exec(`UPDATE users SET username = CASE WHEN is_admin THEN 'admin' ELSE 'user_' || id::text END WHERE username IS NULL OR username = ''`)
 	DB.Exec(`UPDATE users SET password_hash = '' WHERE password_hash IS NULL`)
 
+	if err := migrateModelNamespaces(); err != nil {
+		log.Fatalf("failed to migrate model name indexes: %v", err)
+	}
+
 	if err = DB.AutoMigrate(&User{}, &UserSession{}); err != nil {
 		log.Fatalf("failed to migrate users: %v", err)
 	}
@@ -64,9 +68,6 @@ func InitDB() {
 	}
 	if err := migrateLegacyRoutes(); err != nil {
 		log.Fatalf("failed to migrate legacy routes: %v", err)
-	}
-	if err := provisionExistingDefaultRoutes(); err != nil {
-		log.Fatalf("failed to provision default model routes: %v", err)
 	}
 	log.Println("database connected and migrated")
 }
