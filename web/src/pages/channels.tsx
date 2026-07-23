@@ -150,8 +150,8 @@ export default function ProvidersPage() {
       setChannels(data || [])
     } catch (err) {
       toast({
-        title: "Failed to load providers",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to load providers"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -194,7 +194,7 @@ export default function ProvidersPage() {
 
   const handleSave = async () => {
     if (!form.name.trim()) {
-      toast({ title: "Name is required", variant: "destructive" })
+      toast({ title: t("Name is required"), variant: "destructive" })
       return
     }
 
@@ -211,10 +211,10 @@ export default function ProvidersPage() {
           req.key = form.key
         }
         await updateProvider(editingChannel.id, req)
-        toast({ title: "Provider updated" })
+        toast({ title: t("Provider updated") })
       } else {
         if (!form.key.trim()) {
-          toast({ title: "Key is required", variant: "destructive" })
+          toast({ title: t("Key is required"), variant: "destructive" })
           setSaving(false)
           return
         }
@@ -226,14 +226,14 @@ export default function ProvidersPage() {
           base_url: form.base_url,
         }
         await createProvider(req)
-        toast({ title: "Provider created" })
+        toast({ title: t("Provider created") })
       }
       setDialogOpen(false)
       fetchChannels()
     } catch (err) {
       toast({
-        title: "Failed to save provider",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to save provider"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -246,14 +246,14 @@ export default function ProvidersPage() {
     try {
       setDeleting(true)
       await deleteProvider(deletingChannel.id)
-      toast({ title: "Provider deleted" })
+      toast({ title: t("Provider deleted") })
       setDeleteDialogOpen(false)
       setDeletingChannel(null)
       fetchChannels()
     } catch (err) {
       toast({
-        title: "Failed to delete provider",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to delete provider"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -266,13 +266,13 @@ export default function ProvidersPage() {
     try {
       await updateProvider(channel.id, { status: newStatus })
       toast({
-        title: `Provider ${newStatus === 1 ? "enabled" : "disabled"}`,
+        title: newStatus === 1 ? t("Provider enabled") : t("Provider disabled"),
       })
       fetchChannels()
     } catch (err) {
       toast({
-        title: "Failed to update status",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to update status"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     }
@@ -282,11 +282,11 @@ export default function ProvidersPage() {
     setTestResults(null)
     const testModel = form.test_model.trim()
     if (!testModel) {
-      setTestError("Enter a model to test")
+      setTestError(t("Enter a model to test"))
       return
     }
     if (!form.key && !editingChannel) {
-      setTestError("Key is required to test")
+      setTestError(t("Key is required to test"))
       return
     }
 
@@ -304,7 +304,7 @@ export default function ProvidersPage() {
       })
       setTestResults(result)
     } catch (err) {
-      setTestError(err instanceof Error ? err.message : "Test failed")
+      setTestError(err instanceof Error ? err.message : t("Test failed"))
     } finally {
       setTesting(false)
     }
@@ -320,28 +320,19 @@ export default function ProvidersPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t("Providers")}</h1>
           <p className="text-muted-foreground">
-            Manage upstream API providers and their configurations.
+            {t("Manage upstream API providers and their configurations.")}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <RefreshButton loading={loading} onRefresh={fetchChannels} />
           <Button onClick={openCreateDialog}>
             <Plus className="mr-2 h-4 w-4" />
-            Add Provider
+            {t("Add Provider")}
           </Button>
         </div>
       </div>
 
-      {loading ? (
-        <div className="flex items-center justify-center py-12">
-          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-        </div>
-      ) : channels.length === 0 ? (
-        <div className="text-center py-12 text-muted-foreground">
-          No providers yet. Click "Add Provider" to create one.
-        </div>
-      ) : (
-        <div className="data-panel"><Table>
+      <div className="data-panel"><Table>
           <TableHeader>
             <TableRow>
               <TableHead>{t("Name")}</TableHead>
@@ -353,7 +344,20 @@ export default function ProvidersPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {visibleChannels.map((channel) => (
+            {loading ? (
+              <TableRow>
+                <TableCell colSpan={6} className="h-28 text-center text-muted-foreground">
+                  {t("Loading providers…")}
+                </TableCell>
+              </TableRow>
+            ) : channels.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
+                  {t('No providers yet. Click "Add Provider" to create one.')}
+                </TableCell>
+              </TableRow>
+            ) : (
+            visibleChannels.map((channel) => (
               <TableRow key={channel.id}>
                 <TableCell className="font-medium">{channel.name}</TableCell>
                 <TableCell>
@@ -372,7 +376,7 @@ export default function ProvidersPage() {
                           : "bg-gray-500/15 text-gray-500 border-gray-500/25 hover:bg-gray-500/25 cursor-pointer"
                       }
                     >
-                      {channel.status === 1 ? "Enabled" : "Disabled"}
+                      {channel.status === 1 ? t("Enabled") : t("Disabled")}
                     </Badge>
                   </button>
                 </TableCell>
@@ -395,10 +399,9 @@ export default function ProvidersPage() {
                   </div>
                 </TableCell>
               </TableRow>
-            ))}
+            )))}
           </TableBody>
         </Table></div>
-      )}
 
       <DataPagination page={currentPage} total={channels.length} loading={loading} onPageChange={setPage} />
 
@@ -407,19 +410,19 @@ export default function ProvidersPage() {
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {editingChannel ? "Edit Provider" : "Create Provider"}
+              {editingChannel ? t("Edit Provider") : t("Create Provider")}
             </DialogTitle>
             <DialogDescription>
               {editingChannel
-                ? "Update the provider configuration."
-                : "Add a new upstream API provider."}
+                ? t("Update the provider configuration.")
+                : t("Add a new upstream API provider.")}
             </DialogDescription>
           </DialogHeader>
 
           <div className="grid gap-4 py-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label htmlFor="type">Provider Type</Label>
+                <Label htmlFor="type">{t("Provider Type")}</Label>
                 <Select
                   value={String(form.type)}
                   onValueChange={(v) => {
@@ -455,7 +458,7 @@ export default function ProvidersPage() {
               </div>
 
               <div className="grid gap-2">
-                <Label htmlFor="api_type">API Type</Label>
+                <Label htmlFor="api_type">{t("API Type")}</Label>
                 <Select
                   value={form.api_type}
                   onValueChange={(v) =>
@@ -478,20 +481,20 @@ export default function ProvidersPage() {
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="name">Provider Name</Label>
+              <Label htmlFor="name">{t("Provider Name")}</Label>
               <Input
                 id="name"
                 value={form.name}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, name: e.target.value }))
                 }
-                placeholder="My Provider"
+                placeholder={t("My Provider")}
               />
             </div>
 
 
             <div className="grid gap-2">
-              <Label htmlFor="base_url">API Base URL</Label>
+              <Label htmlFor="base_url">{t("API Base URL")}</Label>
               <Input
                 id="base_url"
                 value={form.base_url}
@@ -503,7 +506,7 @@ export default function ProvidersPage() {
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="key">API Key</Label>
+              <Label htmlFor="key">{t("API Key")}</Label>
               <Input
                 id="key"
                 type="password"
@@ -513,14 +516,14 @@ export default function ProvidersPage() {
                 }
                 placeholder={
                   editingChannel
-                    ? "Leave empty to keep current"
+                    ? t("Leave empty to keep current")
                     : "sk-xxx..."
                 }
               />
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="test_model">Test model</Label>
+              <Label htmlFor="test_model">{t("Test model")}</Label>
               <Input
                 id="test_model"
                 value={form.test_model}
@@ -530,10 +533,10 @@ export default function ProvidersPage() {
                 placeholder={PROVIDER_PRESETS[form.type]?.test_model || "gpt-5.6-sol"}
               />
               <p className="text-xs text-muted-foreground">
-                Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost.
+                {t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost.")}
               </p>
               <p className="text-xs text-muted-foreground">
-                Test endpoint: <span className="font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model)}</span>
+                {t("Test endpoint:")} <span className="font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model)}</span>
               </p>
             </div>
 
@@ -551,13 +554,13 @@ export default function ProvidersPage() {
                 testResults.results[0].success ? (
                   <span className="flex items-center gap-1.5 text-sm text-green-600">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    Test passed
+                    {t("Test passed")}
                   </span>
                 ) : (
                   <div className="flex items-start gap-1.5 text-red-600">
                     <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span className="max-h-16 overflow-y-auto break-words font-mono text-xs leading-relaxed">
-                      {testResults.results[0].error || "Test failed"}
+                      {testResults.results[0].error || t("Test failed")}
                     </span>
                   </div>
                 )
@@ -573,11 +576,11 @@ export default function ProvidersPage() {
               ) : (
                 <FlaskConical className="mr-1.5 h-4 w-4" />
               )}
-              Test
+              {t("Test")}
             </Button>
             <Button onClick={handleSave} disabled={saving || testing}>
               {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              Save
+              {t("Save")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -587,10 +590,9 @@ export default function ProvidersPage() {
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete Provider</DialogTitle>
+            <DialogTitle>{t("Delete Provider")}</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete "{deletingChannel?.name}"? This
-              action cannot be undone.
+              {t('Are you sure you want to delete "{name}"? This action cannot be undone.', { name: deletingChannel?.name ?? "" })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -599,7 +601,7 @@ export default function ProvidersPage() {
               onClick={() => setDeleteDialogOpen(false)}
               disabled={deleting}
             >
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button
               variant="destructive"
@@ -607,7 +609,7 @@ export default function ProvidersPage() {
               disabled={deleting}
             >
               {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Delete
+              {t("Delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -117,18 +117,18 @@ export default function ModelsPage() {
       <div><h1 className="text-2xl font-bold tracking-tight">{t("Models")}</h1><p className="text-muted-foreground">{t("Internal upstream models and cost prices. Public API names are managed exclusively on the Routes page.")}</p></div>
       <div className="flex items-center gap-2">
         <RefreshButton loading={loading} onRefresh={load} />
-        <Button onClick={startCreate} disabled={!providers.length}><Plus className="mr-2 h-4 w-4" />Add Model</Button>
+        <Button onClick={startCreate} disabled={!providers.length}><Plus className="mr-2 h-4 w-4" />{t("Add Model")}</Button>
       </div>
     </div>
     <div className="data-panel">
       <Table><TableHeader><TableRow><TableHead>{t("Name")}</TableHead><TableHead>{t("Provider")} / {t("Model")}</TableHead><TableHead>{t("Cost")} In / Out / 1M</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="w-24" /></TableRow></TableHeader>
-      <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">Loading models…</TableCell></TableRow> : models.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">No models yet. Add one to make it available to routes.</TableCell></TableRow> : visibleModels.map(m => <TableRow key={m.id}>
+      <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">{t("Loading models…")}</TableCell></TableRow> : models.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">{t("No models yet. Add one to make it available to routes.")}</TableCell></TableRow> : visibleModels.map(m => <TableRow key={m.id}>
         <TableCell><div className="flex items-center gap-2"><span className="font-mono text-sm font-semibold">{m.name}</span>{m.model_type === "image" && <Badge variant="secondary">image</Badge>}</div></TableCell>
         <TableCell><span className="font-mono text-xs text-muted-foreground"><span className="font-medium not-italic text-foreground">{m.provider.name}</span>/{m.upstream_model}</span></TableCell>
         {m.model_type === "image"
           ? <TableCell className="tabular-nums">${microToUSD(m.image_price_micro_usd)} / image</TableCell>
           : <TableCell className="tabular-nums">${microToUSD(m.input_price_micro_usd_per_m)} / ${microToUSD(m.output_price_micro_usd_per_m)}</TableCell>}
-        <TableCell><Badge variant={m.status === 1 ? "default" : "secondary"}>{m.status === 1 ? "Enabled" : "Disabled"}</Badge></TableCell>
+        <TableCell><Badge variant={m.status === 1 ? "default" : "secondary"}>{m.status === 1 ? t("Enabled") : t("Disabled")}</Badge></TableCell>
         <TableCell><div className="flex justify-end"><Button variant="ghost" size="icon" aria-label="Edit model" onClick={() => startEdit(m)}><Pencil className="h-4 w-4"/></Button><Button variant="ghost" size="icon" aria-label="Delete model" onClick={() => setDeleteTarget(m)}><Trash2 className="h-4 w-4 text-muted-foreground"/></Button></div></TableCell>
       </TableRow>)}</TableBody></Table>
     </div>
