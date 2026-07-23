@@ -14,9 +14,10 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Host      string `toml:"host"`
-	Port      int    `toml:"port"`
-	PublicURL string `toml:"public_url"`
+	Host       string `toml:"host"`
+	Port       int    `toml:"port"`
+	PublicURL  string `toml:"public_url"`
+	APIBaseURL string `toml:"api_base_url"`
 }
 
 type DatabaseConfig struct {
@@ -24,7 +25,8 @@ type DatabaseConfig struct {
 }
 
 type AdminConfig struct {
-	Key string `toml:"key"`
+	Username string `toml:"username"`
+	Key      string `toml:"key"`
 }
 
 type SecurityConfig struct {

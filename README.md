@@ -96,7 +96,9 @@ gRouter reads `env.toml` from its working directory.
 | `server.host` | Yes | Bind address, usually `0.0.0.0` in containers. |
 | `server.port` | Yes | HTTP port. The default example uses `8080`. |
 | `server.public_url` | No | External API origin such as `https://api.example.com`. The UI appends `/api/v1`. |
+| `server.api_base_url` | No | Complete external API base URL, such as `https://api.example.com/v1`. Takes precedence over `public_url`. |
 | `database.dsn` | Yes | PostgreSQL connection string. |
+| `admin.username` | No | Login name for the built-in administrator. Defaults to `admin`. Email-style usernames are supported. |
 | `admin.key` | Yes | Initial password for the built-in `admin` account and legacy encryption fallback. |
 | `security.encryption_key` | Yes | Stable secret for redemption-code encryption. Changing it makes existing codes unreadable. |
 
@@ -137,6 +139,13 @@ public_url = "https://api.example.com"
 ```
 
 With the current route prefix, the displayed API base URL becomes `https://api.example.com/api/v1`.
+
+When the reverse proxy exposes a different external prefix, set the complete base URL instead:
+
+```toml
+[server]
+api_base_url = "https://api.example.com/v1"
+```
 
 ## Security
 

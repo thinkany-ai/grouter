@@ -11,6 +11,12 @@ import (
 )
 
 func RuntimeMeta(c *gin.Context) {
+	apiBaseURL := strings.TrimRight(strings.TrimSpace(config.C.Server.APIBaseURL), "/")
+	if apiBaseURL != "" {
+		c.JSON(http.StatusOK, gin.H{"api_base_url": apiBaseURL})
+		return
+	}
+
 	baseURL := strings.TrimRight(strings.TrimSpace(config.C.Server.PublicURL), "/")
 	if baseURL == "" {
 		scheme := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])

@@ -63,6 +63,14 @@ func hashPassword(password string) (string, error) {
 	return string(hash), err
 }
 
+func configuredAdminUsername() string {
+	username := normalizeUsername(config.C.Admin.Username)
+	if username == "" {
+		return "admin"
+	}
+	return username
+}
+
 func buildUser(username, password string, isAdmin bool) (*User, error) {
 	username = normalizeUsername(username)
 	passwordHash, err := hashPassword(password)
@@ -85,10 +93,11 @@ func buildUser(username, password string, isAdmin bool) (*User, error) {
 }
 
 func EnsureAdminUser() (*User, error) {
+	adminUsername := configuredAdminUsername()
 	var user User
 	err := DB.Where("is_admin = ?", true).First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		created, buildErr := buildUser("admin", config.C.Admin.Key, true)
+		created, buildErr := buildUser(adminUsername, config.C.Admin.Key, true)
 		if buildErr != nil {
 			return nil, buildErr
 		}
@@ -103,8 +112,8 @@ func EnsureAdminUser() (*User, error) {
 	}
 
 	updates := map[string]any{}
-	if user.Username == "" {
-		updates["username"] = "admin"
+	if user.Username != adminUsername {
+		updates["username"] = adminUsername
 	}
 	if user.PasswordHash == "" {
 		passwordHash, hashErr := hashPassword(config.C.Admin.Key)
