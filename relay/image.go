@@ -204,9 +204,10 @@ func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderMod
 		entry.CostMicroUSD += tokenAmountMicroUSD(entry.PromptTokens, 0, entry.CompletionTokens, atomic.InputPriceMicroUSDPerM, 0, atomic.OutputPriceMicroUSDPerM)
 	}
 
-	entry.ChargedMicroUSD = int64(result.ImageCount) * route.ImagePriceMicroUSD
+	imagePrice, inPrice, outPrice := imageSellingPrices(route, atomic)
+	entry.ChargedMicroUSD = int64(result.ImageCount) * imagePrice
 	if result.Usage != nil {
-		entry.ChargedMicroUSD += tokenAmountMicroUSD(entry.PromptTokens, 0, entry.CompletionTokens, route.InputPriceMicroUSDPerM, 0, route.OutputPriceMicroUSDPerM)
+		entry.ChargedMicroUSD += tokenAmountMicroUSD(entry.PromptTokens, 0, entry.CompletionTokens, inPrice, 0, outPrice)
 	}
 
 	go model.CreateCallLog(entry)

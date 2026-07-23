@@ -167,11 +167,12 @@ export default function ModelsPage() {
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="chat">{t("Text generation")}</SelectItem><SelectItem value="image">{t("Image generation")}</SelectItem></SelectContent>
         </Select></div>
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-3 gap-4">
         {form.model_type === "image"
-          ? <div className="col-span-2 grid gap-2"><Label>{t("Cost $ / image")}</Label><Input type="number" min="0" step="0.000001" value={form.image_price} onChange={e => setForm(f => ({...f, image_price:e.target.value}))}/></div>
-          : <><div className="grid gap-2"><Label>{t("Cost input $ / 1M")}</Label><Input type="number" min="0" step="0.000001" value={form.input_price} onChange={e => setForm(f => ({...f, input_price:e.target.value}))}/></div><div className="grid gap-2"><Label>{t("Cost output $ / 1M")}</Label><Input type="number" min="0" step="0.000001" value={form.output_price} onChange={e => setForm(f => ({...f, output_price:e.target.value}))}/></div></>}
+          ? <div className="col-span-3 grid gap-2"><Label>{t("Cost $ / image")}</Label><Input type="number" min="0" step="0.000001" value={form.image_price} onChange={e => setForm(f => ({...f, image_price:e.target.value}))}/></div>
+          : <><div className="grid gap-2"><Label>{t("Cost input $ / 1M")}</Label><Input type="number" min="0" step="0.000001" value={form.input_price} onChange={e => setForm(f => ({...f, input_price:e.target.value}))}/></div><div className="grid gap-2"><Label>{t("Cost output $ / 1M")}</Label><Input type="number" min="0" step="0.000001" value={form.output_price} onChange={e => setForm(f => ({...f, output_price:e.target.value}))}/></div><div className="grid gap-2"><Label>{t("Cost cached input $ / 1M")}</Label><Input type="number" min="0" step="0.000001" value={form.cached_input_price} onChange={e => setForm(f => ({...f, cached_input_price:e.target.value}))}/></div></>}
       </div>
+      {form.model_type !== "image" && <p className="-mt-3 text-xs text-muted-foreground">{t("Cached price 0 = cached tokens are billed at the full input price.")}</p>}
       <div className="grid gap-2">
         <div className="flex items-center justify-between"><Label>{t("Extra params")} <span className="font-normal text-muted-foreground">({t("merged into the upstream request")})</span></Label><Button variant="outline" size="sm" onClick={addParam}><Plus className="mr-1.5 h-3.5 w-3.5"/>{t("Add param")}</Button></div>
         {form.params.length === 0 && <p className="rounded-md border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">{t("No extra params. Requests are forwarded as-is.")}</p>}

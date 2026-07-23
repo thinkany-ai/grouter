@@ -214,8 +214,8 @@ func logCall(p callLogParams) {
 				p.atomic.InputPriceMicroUSDPerM, p.atomic.CachedInputPriceMicroUSDPerM, p.atomic.OutputPriceMicroUSDPerM)
 		}
 		if p.route != nil {
-			entry.ChargedMicroUSD = tokenAmountMicroUSD(entry.PromptTokens, entry.CachedTokens, entry.CompletionTokens,
-				p.route.InputPriceMicroUSDPerM, p.route.CachedInputPriceMicroUSDPerM, p.route.OutputPriceMicroUSDPerM)
+			in, cached, out := chatSellingPrices(p.route, p.atomic)
+			entry.ChargedMicroUSD = tokenAmountMicroUSD(entry.PromptTokens, entry.CachedTokens, entry.CompletionTokens, in, cached, out)
 		}
 	}
 	if seconds := elapsed.Seconds(); seconds > 0 {
@@ -272,6 +272,27 @@ func extractStreamFinishReason(data []byte) string {
 // name is served directly (billed at its configured prices).
 func resolveRoute(name string) (*model.ModelRoute, error) {
 	return model.ResolveEnabledRoute(name)
+}
+
+// chatSellingPrices returns the per-1M prices the caller is charged. A route
+// with every chat selling price at zero is treated as unconfigured and bills
+// at the served atomic model's prices instead; any non-zero field makes the
+// route's prices authoritative as a group (zero then means intentionally free).
+func chatSellingPrices(route *model.ModelRoute, atomic *model.ProviderModel) (in, cached, out int64) {
+	in, cached, out = route.InputPriceMicroUSDPerM, route.CachedInputPriceMicroUSDPerM, route.OutputPriceMicroUSDPerM
+	if in == 0 && cached == 0 && out == 0 && atomic != nil {
+		return atomic.InputPriceMicroUSDPerM, atomic.CachedInputPriceMicroUSDPerM, atomic.OutputPriceMicroUSDPerM
+	}
+	return
+}
+
+// imageSellingPrices is the image-route counterpart of chatSellingPrices.
+func imageSellingPrices(route *model.ModelRoute, atomic *model.ProviderModel) (image, in, out int64) {
+	image, in, out = route.ImagePriceMicroUSD, route.InputPriceMicroUSDPerM, route.OutputPriceMicroUSDPerM
+	if image == 0 && in == 0 && out == 0 && atomic != nil {
+		return atomic.ImagePriceMicroUSD, atomic.InputPriceMicroUSDPerM, atomic.OutputPriceMicroUSDPerM
+	}
+	return
 }
 
 // routeType normalizes a route's model type; legacy empty means chat
