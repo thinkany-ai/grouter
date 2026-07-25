@@ -15,8 +15,8 @@ import { DataPagination, RefreshButton } from "@/components/data-list-controls"
 import { PAGE_SIZE } from "@/lib/pagination"
 
 type ParamRow = { key: string; value: string }
-type Form = { provider_id: string; name: string; display_name: string; upstream_model: string; model_type: string; input_price: string; output_price: string; cached_input_price: string; image_price: string; params: ParamRow[]; enabled: boolean }
-const emptyForm: Form = { provider_id: "", name: "", display_name: "", upstream_model: "", model_type: "chat", input_price: "0", output_price: "0", cached_input_price: "0", image_price: "0", params: [], enabled: true }
+type Form = { provider_id: string; name: string; display_name: string; upstream_model: string; edit_upstream_model: string; model_type: string; input_price: string; output_price: string; cached_input_price: string; image_price: string; params: ParamRow[]; enabled: boolean }
+const emptyForm: Form = { provider_id: "", name: "", display_name: "", upstream_model: "", edit_upstream_model: "", model_type: "chat", input_price: "0", output_price: "0", cached_input_price: "0", image_price: "0", params: [], enabled: true }
 const usdToMicro = (value: string) => Math.round((Number(value) || 0) * 1_000_000)
 const microToUSD = (value: number) => (value / 1_000_000).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })
 
@@ -76,9 +76,9 @@ export default function ModelsPage() {
   useEffect(() => { load() }, [load])
 
   const startCreate = () => { setEditing(null); setForm({ ...emptyForm, provider_id: providers[0]?.id.toString() ?? "" }); setTestResult(null); setOpen(true) }
-  const startEdit = (m: ProviderModel) => { setEditing(m); setForm({ provider_id: String(m.provider_id), name: m.name, display_name: m.display_name, upstream_model: m.upstream_model, model_type: m.model_type || "chat", input_price: String(m.input_price_micro_usd_per_m / 1_000_000), output_price: String(m.output_price_micro_usd_per_m / 1_000_000), cached_input_price: String(m.cached_input_price_micro_usd_per_m / 1_000_000), image_price: String(m.image_price_micro_usd / 1_000_000), params: paramsToRows(m.extra_params), enabled: m.status === 1 }); setTestResult(null); setOpen(true) }
+  const startEdit = (m: ProviderModel) => { setEditing(m); setForm({ provider_id: String(m.provider_id), name: m.name, display_name: m.display_name, upstream_model: m.upstream_model, edit_upstream_model: m.edit_upstream_model || "", model_type: m.model_type || "chat", input_price: String(m.input_price_micro_usd_per_m / 1_000_000), output_price: String(m.output_price_micro_usd_per_m / 1_000_000), cached_input_price: String(m.cached_input_price_micro_usd_per_m / 1_000_000), image_price: String(m.image_price_micro_usd / 1_000_000), params: paramsToRows(m.extra_params), enabled: m.status === 1 }); setTestResult(null); setOpen(true) }
   useEffect(() => { setTestResult(null) }, [form.provider_id, form.upstream_model, form.model_type])
-  const payload = (): ProviderModelRequest => ({ provider_id: Number(form.provider_id), name: form.name.trim(), display_name: form.display_name.trim(), upstream_model: form.upstream_model.trim(), model_type: form.model_type, input_price_micro_usd_per_m: usdToMicro(form.input_price), output_price_micro_usd_per_m: usdToMicro(form.output_price), cached_input_price_micro_usd_per_m: usdToMicro(form.cached_input_price), image_price_micro_usd: usdToMicro(form.image_price), extra_params: rowsToParams(form.params), status: form.enabled ? 1 : 0 })
+  const payload = (): ProviderModelRequest => ({ provider_id: Number(form.provider_id), name: form.name.trim(), display_name: form.display_name.trim(), upstream_model: form.upstream_model.trim(), edit_upstream_model: form.edit_upstream_model.trim(), model_type: form.model_type, input_price_micro_usd_per_m: usdToMicro(form.input_price), output_price_micro_usd_per_m: usdToMicro(form.output_price), cached_input_price_micro_usd_per_m: usdToMicro(form.cached_input_price), image_price_micro_usd: usdToMicro(form.image_price), extra_params: rowsToParams(form.params), status: form.enabled ? 1 : 0 })
   const setParamAt = (i: number, patch: Partial<ParamRow>) => setForm(f => ({ ...f, params: f.params.map((p, idx) => idx === i ? { ...p, ...patch } : p) }))
   const addParam = () => setForm(f => ({ ...f, params: [...f.params, { key: "", value: "" }] }))
   const removeParamAt = (i: number) => setForm(f => ({ ...f, params: f.params.filter((_, idx) => idx !== i) }))
@@ -167,6 +167,11 @@ export default function ModelsPage() {
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="chat">{t("Text generation")}</SelectItem><SelectItem value="image">{t("Image generation")}</SelectItem></SelectContent>
         </Select></div>
+      {form.model_type === "image" && <div className="grid gap-2">
+        <Label>{t("Edit model name")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label>
+        <Input value={form.edit_upstream_model} onChange={e => setForm(f => ({...f, edit_upstream_model:e.target.value}))} placeholder="openai/gpt-image-2/edit"/>
+        <p className="text-xs text-muted-foreground">{t("Upstream model used for image-to-image requests when the provider splits the modes (e.g. fal). Leave empty when the provider serves edits with the same model.")}</p>
+      </div>}
       <div className="grid grid-cols-3 gap-4">
         {form.model_type === "image"
           ? <div className="col-span-3 grid gap-2"><Label>{t("Cost $ / image")}</Label><Input type="number" min="0" step="0.000001" value={form.image_price} onChange={e => setForm(f => ({...f, image_price:e.target.value}))}/></div>

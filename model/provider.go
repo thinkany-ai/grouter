@@ -20,6 +20,9 @@ const (
 	ProviderTypeFal        = 7
 	ProviderTypeDeepSeek   = 8
 	ProviderTypeMiniMax    = 9
+	ProviderTypeGLM        = 10
+	ProviderTypeKie        = 11
+	ProviderTypeAPIMart    = 12
 )
 
 // API types (wire protocol)
@@ -164,6 +167,12 @@ func (p *Provider) DefaultBaseURL() string {
 		return "https://api.deepseek.com"
 	case ProviderTypeMiniMax:
 		return "https://api.minimax.io/anthropic"
+	case ProviderTypeGLM:
+		return "https://api.z.ai/api/anthropic"
+	case ProviderTypeKie:
+		return "https://api.kie.ai"
+	case ProviderTypeAPIMart:
+		return "https://api.apimart.ai"
 	default:
 		return p.BaseURL
 	}
@@ -232,6 +241,12 @@ func ProviderTypeName(t int) string {
 		return "DeepSeek"
 	case ProviderTypeMiniMax:
 		return "MiniMax Token Plan"
+	case ProviderTypeGLM:
+		return "GLM Coding Plan"
+	case ProviderTypeKie:
+		return "Kie"
+	case ProviderTypeAPIMart:
+		return "APIMart"
 	default:
 		return "Unknown"
 	}

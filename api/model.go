@@ -17,6 +17,8 @@ type ProviderModelRequest struct {
 	Name                    string `json:"name" binding:"required"` // required, globally unique
 	DisplayName             string `json:"display_name"`            // optional human-friendly label
 	UpstreamModel           string `json:"upstream_model" binding:"required"`
+	EditUpstreamModel       string `json:"edit_upstream_model"` // optional image-edit model id
+
 	ModelType               string `json:"model_type"` // "chat" (default) or "image"
 	InputPriceMicroUSDPerM       int64  `json:"input_price_micro_usd_per_m"`
 	OutputPriceMicroUSDPerM      int64  `json:"output_price_micro_usd_per_m"`
@@ -61,7 +63,7 @@ func CreateProviderModel(c *gin.Context) {
 	if req.Status != nil {
 		status = *req.Status
 	}
-	m := &model.ProviderModel{ProviderID: req.ProviderID, Name: req.Name, DisplayName: req.DisplayName, UpstreamModel: req.UpstreamModel, ModelType: modelType, InputPriceMicroUSDPerM: req.InputPriceMicroUSDPerM, OutputPriceMicroUSDPerM: req.OutputPriceMicroUSDPerM, CachedInputPriceMicroUSDPerM: req.CachedInputPriceMicroUSDPerM, ImagePriceMicroUSD: req.ImagePriceMicroUSD, ExtraParams: req.ExtraParams, Status: status}
+	m := &model.ProviderModel{ProviderID: req.ProviderID, Name: req.Name, DisplayName: req.DisplayName, UpstreamModel: req.UpstreamModel, EditUpstreamModel: req.EditUpstreamModel, ModelType: modelType, InputPriceMicroUSDPerM: req.InputPriceMicroUSDPerM, OutputPriceMicroUSDPerM: req.OutputPriceMicroUSDPerM, CachedInputPriceMicroUSDPerM: req.CachedInputPriceMicroUSDPerM, ImagePriceMicroUSD: req.ImagePriceMicroUSD, ExtraParams: req.ExtraParams, Status: status}
 	if err := model.CreateProviderModel(m); err != nil {
 		if isDuplicateKeyErr(err) {
 			c.JSON(http.StatusConflict, gin.H{"error": "a model with this name already exists"})
@@ -100,6 +102,7 @@ func UpdateProviderModel(c *gin.Context) {
 		return
 	}
 	m.ProviderID, m.UpstreamModel = req.ProviderID, req.UpstreamModel
+	m.EditUpstreamModel = req.EditUpstreamModel
 	m.Name = req.Name
 	m.DisplayName = req.DisplayName
 	m.ModelType = modelType

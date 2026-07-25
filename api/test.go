@@ -130,11 +130,17 @@ func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType
 			return fmt.Errorf("provider type %s does not support image generation", model.ProviderTypeName(p.Type))
 		}
 		n := 1
-		result, err := imageProvider.GenerateImage(p, &relay.ImageRequest{
+		testReq := &relay.ImageRequest{
 			Model:  modelID,
 			Prompt: "A simple blue circle on a white background",
 			N:      &n,
-		})
+		}
+		// Task-based providers pass as soon as the upstream accepts the job;
+		// waiting minutes for the actual image proves nothing extra.
+		if submitter, ok := provider.(relay.ImageTaskSubmitter); ok {
+			return submitter.SubmitImageTask(p, testReq)
+		}
+		result, err := imageProvider.GenerateImage(p, testReq)
 		if err != nil {
 			return err
 		}

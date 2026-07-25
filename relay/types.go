@@ -120,6 +120,22 @@ type ImageRequest struct {
 	PartialImages     *int   `json:"partial_images,omitempty"`
 	User              string `json:"user,omitempty"`
 
+	// Async is a gateway extension to the OpenAI Images API: when true the
+	// request returns a task envelope immediately and runs in the background
+	// (poll GET /v1/images/generations/{id}). Cleared before the request is
+	// forwarded upstream.
+	Async bool `json:"async,omitempty"`
+
+	// Image is a gateway extension: source image(s) that switch the request
+	// to edit (image-to-image) mode. Accepts a string or an array of strings;
+	// each entry is an http(s) URL or a base64 data URI.
+	Image any `json:"image,omitempty"`
+
+	// ImageList is Image normalized by the handler; EditModel is the atomic
+	// model's edit-mode upstream model id, set during routing.
+	ImageList []string `json:"-"`
+	EditModel string   `json:"-"`
+
 	// ExtraParams from the atomic model config, merged into the upstream
 	// request body just before sending
 	ExtraParams map[string]any `json:"-"`

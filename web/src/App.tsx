@@ -13,6 +13,7 @@ import RedemptionCodesPage from "@/pages/billing"
 import WalletPage from "@/pages/wallet"
 import UsersPage from "@/pages/users"
 import OverviewPage from "@/pages/overview"
+import DocsPage from "@/pages/docs"
 
 function AdminRoute() {
   const { user } = useAuth()
@@ -32,7 +33,9 @@ function App() {
     <Route element={<Layout />}>
       <Route path="/overview" element={<OverviewPage />} />
       <Route path="/playground" element={<PlaygroundPage />} />
-      <Route path="/apikeys" element={<ApiKeysPage />} />
+      <Route path="/docs" element={<DocsPage />} />
+      <Route path="/keys" element={<ApiKeysPage />} />
+      <Route path="/apikeys" element={<Navigate to="/keys" replace />} />
       <Route path="/logs" element={<LogsPage />} />
       <Route path="/wallet" element={<WalletPage />} />
       <Route path="/billing" element={<Navigate to="/wallet" replace />} />

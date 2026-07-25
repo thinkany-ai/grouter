@@ -151,7 +151,7 @@ console.log(response.choices[0].message.content);`}`,
   return <div className="space-y-6">
     <div className="flex items-end justify-between gap-4">
       <div><h1>{t("Overview")}</h1><p>{t("Connect your application to gRouter in a few lines of code.")}</p></div>
-      <div className="flex items-center gap-2"><Button variant="outline" onClick={() => navigate("/playground")}><TerminalSquare />{t("Open Playground")}</Button><Button onClick={() => navigate("/apikeys")}><Plus />{t("Create API Key")}</Button></div>
+      <div className="flex items-center gap-2"><Button variant="outline" onClick={() => navigate("/playground")}><TerminalSquare />{t("Open Playground")}</Button><Button onClick={() => navigate("/keys")}><Plus />{t("Create API Key")}</Button></div>
     </div>
 
     <div className="grid overflow-hidden rounded-xl border bg-card lg:grid-cols-[360px_minmax(0,1fr)]">
@@ -167,7 +167,7 @@ console.log(response.choices[0].message.content);`}`,
 
           <div className="rounded-xl border bg-muted/25 p-4">
             <div className="flex items-center justify-between"><span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{t("API Key")}</span>{selectedKey && <button type="button" onClick={() => copy(selectedKey.key, "key")} className="cursor-pointer text-muted-foreground hover:text-foreground" title={t("Copy API key")}>{copied === "key" ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}</button>}</div>
-            {apiKeys.length ? <Select value={selectedKeyID} onValueChange={(value) => setSelectedKeyID(String(value))} items={apiKeys.map((item) => ({ value: String(item.id), label: item.name }))}><SelectTrigger className="mt-3 h-9 w-full border-0 bg-transparent px-0 font-mono shadow-none"><SelectValue /></SelectTrigger><SelectContent>{apiKeys.map((item) => <SelectItem key={item.id} value={String(item.id)}><span className="font-sans">{item.name}</span><span className="font-mono text-xs text-muted-foreground">{maskKey(item.key)}</span></SelectItem>)}</SelectContent></Select> : <div className="mt-3"><p className="text-sm text-muted-foreground">{t("No enabled API key.")}</p><Button size="sm" className="mt-3" onClick={() => navigate("/apikeys")}><KeyRound />{t("Create one")}</Button></div>}
+            {apiKeys.length ? <Select value={selectedKeyID} onValueChange={(value) => setSelectedKeyID(String(value))} items={apiKeys.map((item) => ({ value: String(item.id), label: item.name }))}><SelectTrigger className="mt-3 h-9 w-full border-0 bg-transparent px-0 font-mono shadow-none"><SelectValue /></SelectTrigger><SelectContent>{apiKeys.map((item) => <SelectItem key={item.id} value={String(item.id)}><span className="font-sans">{item.name}</span><span className="font-mono text-xs text-muted-foreground">{maskKey(item.key)}</span></SelectItem>)}</SelectContent></Select> : <div className="mt-3"><p className="text-sm text-muted-foreground">{t("No enabled API key.")}</p><Button size="sm" className="mt-3" onClick={() => navigate("/keys")}><KeyRound />{t("Create one")}</Button></div>}
             {selectedKey && <code className="mt-1 block truncate text-xs text-muted-foreground">{maskKey(selectedKey.key)}</code>}
           </div>
 

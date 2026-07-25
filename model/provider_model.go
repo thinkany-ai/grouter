@@ -39,6 +39,11 @@ type ProviderModel struct {
 	Name                    string `json:"name" gorm:"column:model_name;size:255;not null;uniqueIndex:idx_provider_model_name"`
 	DisplayName             string `json:"display_name" gorm:"column:name;size:255"` // optional human-friendly label
 	UpstreamModel           string `json:"upstream_model" gorm:"size:255;not null"`
+	// EditUpstreamModel is the upstream model used for image edit requests
+	// (image-to-image) when the provider splits the two modes into separate
+	// model ids (e.g. fal's "openai/gpt-image-2/edit"). Empty means the
+	// provider serves edits with the same model on its edits endpoint.
+	EditUpstreamModel string `json:"edit_upstream_model" gorm:"size:255"`
 	ModelType               string `json:"model_type" gorm:"size:32;not null;default:chat;index"`
 	InputPriceMicroUSDPerM  int64  `json:"input_price_micro_usd_per_m" gorm:"not null;default:0"`
 	OutputPriceMicroUSDPerM int64  `json:"output_price_micro_usd_per_m" gorm:"not null;default:0"`

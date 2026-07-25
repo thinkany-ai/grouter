@@ -19,10 +19,7 @@ import (
 func ChatCompletions(c *gin.Context) {
 	start := time.Now()
 
-	appName := c.GetHeader("X-App-Name")
-	if appName == "" {
-		appName = "Unknown"
-	}
+	appName, appURL := appInfo(c)
 	apiKeyID, _ := c.Get("token_id")
 	apiKeyName, _ := c.Get("token_name")
 	requestID := ensureRequestID(c)
@@ -103,7 +100,7 @@ func ChatCompletions(c *gin.Context) {
 					// Output already started; the stream is broken mid-flight
 					go model.CreateCallLog(&model.CallLog{
 						Model: req.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
-						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, Stream: true,
+						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, AppURL: appURL, Stream: true,
 						RequestID: requestID, FirstTokenMs: cw.firstTokenMs(start),
 						DurationMs: time.Since(start).Milliseconds(),
 						Status:     "error", ErrorMessage: "stream interrupted: " + err.Error(),
@@ -115,7 +112,7 @@ func ChatCompletions(c *gin.Context) {
 				cw.Flush()
 				logCall(callLogParams{
 					req: req, upstreamModel: upstreamModel, provider: &p,
-					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 					requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
 					stream: true, usage: usage, finishReason: cw.finishReason,
 					start: start, atomic: &atomic, route: route,
@@ -138,7 +135,7 @@ func ChatCompletions(c *gin.Context) {
 			}
 			logCall(callLogParams{
 				req: req, upstreamModel: upstreamModel, provider: &p,
-				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 				requestID: requestID,
 				stream: false, usage: resp.Usage, finishReason: finishReason,
 				start: start, atomic: &atomic, route: route,
@@ -162,6 +159,7 @@ func ChatCompletions(c *gin.Context) {
 	go model.CreateCallLog(&model.CallLog{
 		Model:        req.Model,
 		AppName:      appName,
+		AppURL:       appURL,
 		RequestID:    requestID,
 		Stream:       req.Stream,
 		DurationMs:   time.Since(start).Milliseconds(),
@@ -170,6 +168,27 @@ func ChatCompletions(c *gin.Context) {
 		ApiKeyID:     toInt(apiKeyID),
 		ApiKeyName:   toString(apiKeyName),
 	})
+}
+
+// appInfo reads the calling application's name and URL from the request
+// headers. X-App-Name / X-App-URL are the native headers; Referer is the
+// URL fallback, a convention OpenRouter-style clients already follow.
+func appInfo(c *gin.Context) (name, url string) {
+	name = c.GetHeader("X-App-Name")
+	if name == "" {
+		name = "Unknown"
+	}
+	url = strings.TrimSpace(c.GetHeader("X-App-URL"))
+	if url == "" {
+		url = strings.TrimSpace(c.GetHeader("Referer"))
+	}
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		url = ""
+	}
+	if len(url) > 512 {
+		url = url[:512]
+	}
+	return name, url
 }
 
 // ensureRequestID returns the client's X-Request-Id or generates one, and
@@ -195,6 +214,7 @@ type callLogParams struct {
 	apiKeyID      any
 	apiKeyName    any
 	appName       string
+	appURL        string
 	requestID     string
 	stream        bool
 	usage         *Usage
@@ -219,6 +239,7 @@ func logCall(p callLogParams) {
 		ApiKeyID:      toInt(p.apiKeyID),
 		ApiKeyName:    toString(p.apiKeyName),
 		AppName:       p.appName,
+		AppURL:        p.appURL,
 		RequestID:     p.requestID,
 		Stream:        p.stream,
 		FirstTokenMs:  p.firstTokenMs,

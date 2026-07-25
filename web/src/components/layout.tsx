@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Outlet, NavLink, useNavigate } from "react-router-dom"
 import { useAuth } from "@/lib/auth"
-import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, LayoutDashboard } from "lucide-react"
+import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, LayoutDashboard, BookOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SettingsDialog } from "@/components/settings-dialog"
 import { useI18n } from "@/lib/i18n"
@@ -86,9 +86,13 @@ export function Layout() {
             <SquareTerminal className="size-4 shrink-0" />
             {!collapsed && t("Playground")}
           </NavLink>
-          <NavLink to="/apikeys" className={navItemClass} title="API Keys">
+          <NavLink to="/docs" className={navItemClass} title={t("Docs")}>
+            <BookOpen className="size-4 shrink-0" />
+            {!collapsed && t("Docs")}
+          </NavLink>
+          <NavLink to="/keys" className={navItemClass} title={t("Keys")}>
             <Key className="size-4 shrink-0" />
-            {!collapsed && t("API Keys")}
+            {!collapsed && t("Keys")}
           </NavLink>
           <NavLink to="/logs" className={navItemClass} title="Logs">
             <ScrollText className="size-4 shrink-0" />

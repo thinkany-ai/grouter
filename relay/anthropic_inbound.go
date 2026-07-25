@@ -48,10 +48,7 @@ func anthropicError(c *gin.Context, status int, errType, message string) {
 func AnthropicMessages(c *gin.Context) {
 	start := time.Now()
 
-	appName := c.GetHeader("X-App-Name")
-	if appName == "" {
-		appName = "Unknown"
-	}
+	appName, appURL := appInfo(c)
 	apiKeyID, _ := c.Get("token_id")
 	apiKeyName, _ := c.Get("token_name")
 	requestID := ensureRequestID(c)
@@ -130,7 +127,7 @@ func AnthropicMessages(c *gin.Context) {
 					}
 					go model.CreateCallLog(&model.CallLog{
 						Model: inbound.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
-						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, Stream: true,
+						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, AppURL: appURL, Stream: true,
 						RequestID: requestID, FirstTokenMs: cw.firstTokenMs(start),
 						DurationMs: time.Since(start).Milliseconds(),
 						Status:     "error", ErrorMessage: "stream interrupted: " + streamErr.Error(),
@@ -142,7 +139,7 @@ func AnthropicMessages(c *gin.Context) {
 				cw.Flush()
 				logCall(callLogParams{
 					req: *converted, upstreamModel: upstreamModel, provider: &p,
-					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 					requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
 					stream: true, usage: usage, finishReason: stopReason,
 					start: start, atomic: &atomic, route: route,
@@ -176,7 +173,7 @@ func AnthropicMessages(c *gin.Context) {
 			c.Data(http.StatusOK, "application/json", respBody)
 			logCall(callLogParams{
 				req: *converted, upstreamModel: upstreamModel, provider: &p,
-				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName,
+				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 				requestID: requestID,
 				stream: false, usage: usage, finishReason: stopReason,
 				start: start, atomic: &atomic, route: route,
@@ -191,7 +188,7 @@ func AnthropicMessages(c *gin.Context) {
 	}
 	anthropicError(c, http.StatusBadGateway, "api_error", errMsg)
 	go model.CreateCallLog(&model.CallLog{
-		Model: inbound.Model, AppName: appName, RequestID: requestID, Stream: inbound.Stream,
+		Model: inbound.Model, AppName: appName, AppURL: appURL, RequestID: requestID, Stream: inbound.Stream,
 		DurationMs: time.Since(start).Milliseconds(),
 		Status:     "error", ErrorMessage: errMsg,
 		ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),

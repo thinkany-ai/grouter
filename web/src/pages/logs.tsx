@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react"
-import { Info } from "lucide-react"
+import { ExternalLink, Info } from "lucide-react"
 import { type CallLog, listCallLogs } from "@/lib/api"
 import { PAGE_SIZE } from "@/lib/pagination"
 import {
@@ -211,7 +211,12 @@ export default function LogsPage() {
                     </div>
                   </TableCell>
                   <TableCell>{entry.api_key_name || "-"}</TableCell>
-                  <TableCell>{entry.app_name && entry.app_name !== "Unknown" ? entry.app_name : t("Unknown")}</TableCell>
+                  <TableCell>
+                    <span className="inline-flex items-center gap-1">
+                      {entry.app_name && entry.app_name !== "Unknown" ? entry.app_name : t("Unknown")}
+                      {entry.app_url && <a href={entry.app_url} target="_blank" rel="noreferrer" title={entry.app_url} aria-label={`Open ${entry.app_name}`} className="text-muted-foreground/60 hover:text-foreground"><ExternalLink className="size-3.5" /></a>}
+                    </span>
+                  </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1.5 tabular-nums">
                       {isImage ? `${entry.image_count} img` : formatTokens(totalTokens)}
@@ -228,7 +233,7 @@ export default function LogsPage() {
                   <TableCell className="tabular-nums">
                     <div className="flex items-center gap-1.5">
                       {`${entry.stream ? formatMs(entry.first_token_ms) : "--"} / ${formatMs(entry.duration_ms)}`}
-                      <Badge variant="outline" className="text-[10px]">{entry.stream ? "STREAM" : "SYNC"}</Badge>
+                      <Badge variant="outline" className="text-[10px]">{entry.async ? "ASYNC" : entry.stream ? "STREAM" : "SYNC"}</Badge>
                     </div>
                   </TableCell>
                   <TableCell>{entry.finish_reason || "-"}</TableCell>

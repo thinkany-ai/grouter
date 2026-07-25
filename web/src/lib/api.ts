@@ -162,9 +162,11 @@ export interface CallLog {
   api_key_id: number
   api_key_name: string
   app_name: string
+  app_url: string
   call_type: string // "chat" or "image"
   request_id: string
   stream: boolean
+  async: boolean
   first_token_ms: number
   image_count: number
   image_price_micro_usd: number
@@ -194,6 +196,7 @@ export interface ProviderModel {
   name: string // required, unique per provider
   display_name: string // optional human-friendly label
   upstream_model: string
+  edit_upstream_model: string // optional image-edit model id (e.g. fal's ".../edit")
   model_type: string // "chat" or "image"
   input_price_micro_usd_per_m: number
   output_price_micro_usd_per_m: number
@@ -333,6 +336,13 @@ export async function getCurrentUser(): Promise<User> {
 
 export async function logoutSession(): Promise<void> {
   await apiFetch<void>("/api/auth/logout", { method: "POST" })
+}
+
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await apiFetch<void>("/api/auth/password", {
+    method: "PUT",
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  })
 }
 
 // Providers
@@ -539,4 +549,45 @@ export async function listCallLogs(
   return apiFetch<ListLogsResponse>(
     `/api/logs?limit=${limit}&offset=${offset}`
   )
+}
+
+// Settings
+
+export interface StorageSettings {
+  endpoint: string
+  region: string
+  bucket: string
+  access_key_id: string
+  secret_access_key_set: boolean
+  public_base_url: string
+  path_prefix: string
+  enabled: boolean
+}
+
+export interface StorageSettingsRequest {
+  endpoint: string
+  region: string
+  bucket: string
+  access_key_id: string
+  secret_access_key?: string // empty keeps the stored secret
+  public_base_url: string
+  path_prefix: string
+}
+
+export async function getStorageSettings(): Promise<StorageSettings> {
+  const res = await apiFetch<{ data: StorageSettings }>("/api/settings/storage")
+  return res.data
+}
+
+export async function updateStorageSettings(req: StorageSettingsRequest): Promise<StorageSettings> {
+  const res = await apiFetch<{ data: StorageSettings }>("/api/settings/storage", {
+    method: "PUT",
+    body: JSON.stringify(req),
+  })
+  return res.data
+}
+
+export async function testStorageSettings(): Promise<{ url: string }> {
+  const res = await apiFetch<{ data: { url: string } }>("/api/settings/storage/test", { method: "POST" })
+  return res.data
 }

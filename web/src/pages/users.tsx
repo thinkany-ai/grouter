@@ -38,7 +38,7 @@ export default function UsersPage() {
   useEffect(() => { load() }, [load])
 
   async function handleCreate() {
-    if (!name.trim() || password.length < 8) return
+    if (!name.trim() || password.length < 6) return
     setCreating(true)
     try {
       await createUser(name.trim(), password)
@@ -77,8 +77,8 @@ export default function UsersPage() {
     </Table></div>
     <DataPagination page={currentPage} total={users.length} loading={loading} onPageChange={setPage} />
     <Dialog open={open} onOpenChange={setDialog}><DialogContent><DialogHeader><DialogTitle>{t("Create user")}</DialogTitle><DialogDescription>{t("Create a login account with its own API keys, logs, and wallet.")}</DialogDescription></DialogHeader>
-      <div className="grid gap-4 py-2"><div className="grid gap-2"><Label htmlFor="user-name">{t("Username")}</Label><Input id="user-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="acme_team" autoComplete="off" autoFocus /></div><div className="grid gap-2"><Label htmlFor="user-password">{t("Login password")}</Label><Input id="user-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t("At least 8 characters")} autoComplete="new-password" /><p className="text-xs text-muted-foreground">{t("Use 8–72 characters.")}</p></div></div>
-      <DialogFooter><Button variant="outline" onClick={() => setDialog(false)}>{t("Cancel")}</Button><Button onClick={handleCreate} disabled={creating || !name.trim() || password.length < 8}>{creating ? t("Creating…") : t("Create user")}</Button></DialogFooter>
+      <div className="grid gap-4 py-2"><div className="grid gap-2"><Label htmlFor="user-name">{t("Username")}</Label><Input id="user-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="acme_team" autoComplete="off" autoFocus /></div><div className="grid gap-2"><Label htmlFor="user-password">{t("Login password")}</Label><Input id="user-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t("At least 6 characters")} autoComplete="new-password" /><p className="text-xs text-muted-foreground">{t("Use 6–72 characters.")}</p></div></div>
+      <DialogFooter><Button variant="outline" onClick={() => setDialog(false)}>{t("Cancel")}</Button><Button onClick={handleCreate} disabled={creating || !name.trim() || password.length < 6}>{creating ? t("Creating…") : t("Create user")}</Button></DialogFooter>
     </DialogContent></Dialog>
   </div>
 }

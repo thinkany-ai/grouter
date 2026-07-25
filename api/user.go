@@ -9,7 +9,7 @@ import (
 	"github.com/grouter/grouter/model"
 )
 
-var validUsername = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$`)
+var validUsername = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$`)
 
 func ListUsers(c *gin.Context) {
 	users, err := model.ListUsers()
@@ -21,8 +21,8 @@ func ListUsers(c *gin.Context) {
 }
 
 type CreateUserRequest struct {
-	Username string `json:"username" binding:"required,min=3,max=64"`
-	Password string `json:"password" binding:"required,min=8,max=72"`
+	Username string `json:"username" binding:"required,min=2,max=64"`
+	Password string `json:"password" binding:"required,min=6,max=72"`
 }
 
 func CreateUser(c *gin.Context) {
@@ -32,7 +32,7 @@ func CreateUser(c *gin.Context) {
 		return
 	}
 	if !validUsername.MatchString(req.Username) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "username must be 3-64 characters and use only letters, numbers, dot, underscore, or hyphen"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "username must be 2-64 characters and use only letters, numbers, dot, underscore, or hyphen"})
 		return
 	}
 	user, err := model.CreateUser(req.Username, req.Password)

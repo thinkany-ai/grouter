@@ -50,9 +50,12 @@ func InitDB() {
 		log.Fatalf("failed to migrate wallets to users: %v", err)
 	}
 
-	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{})
+	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &Setting{}, &GenerationTask{})
 	if err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
+	}
+	if err := FailStaleGenerationTasks(); err != nil {
+		log.Printf("warning: failed to clean up stale generation tasks: %v", err)
 	}
 	if _, err := ensureWallet(DB, adminUser.ID); err != nil {
 		log.Fatalf("failed to initialize administrator wallet: %v", err)

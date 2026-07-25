@@ -66,6 +66,71 @@ func TestFalRejectsChat(t *testing.T) {
 	}
 }
 
+func TestFalQueueBaseURL(t *testing.T) {
+	cases := map[string]string{
+		"https://fal.run":        "https://queue.fal.run",
+		"https://fal.run/":       "https://queue.fal.run",
+		"https://queue.fal.run":  "https://queue.fal.run",
+		"http://localhost:9999":  "",
+		"https://my-proxy.local": "",
+	}
+	for base, want := range cases {
+		if got := falQueueBaseURL(base); got != want {
+			t.Errorf("falQueueBaseURL(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+func TestFalGenerateViaQueue(t *testing.T) {
+	statusCalls := 0
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	mux.HandleFunc("/fal-ai/flux/dev", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("submit method: %s", r.Method)
+		}
+		if r.Header.Get("Authorization") != "Key fal-secret" {
+			t.Errorf("unexpected auth header: %s", r.Header.Get("Authorization"))
+		}
+		w.Write([]byte(`{"request_id":"req-1","status_url":"` + server.URL + `/status","response_url":"` + server.URL + `/response"}`))
+	})
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		statusCalls++
+		if statusCalls < 2 {
+			// fal answers 202 while the request is queued or running
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"status":"IN_PROGRESS"}`))
+			return
+		}
+		w.Write([]byte(`{"status":"COMPLETED"}`))
+	})
+	mux.HandleFunc("/response", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"images":[{"url":"https://fal.media/q.png","width":1024,"height":1024,"content_type":"image/png"}]}`))
+	})
+
+	result, err := falGenerateViaQueue(server.URL, "fal-secret", "fal-ai/flux/dev", []byte(`{"prompt":"a cat"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ImageCount != 1 {
+		t.Errorf("image count: got %d, want 1", result.ImageCount)
+	}
+	var resp struct {
+		Data []map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(result.Raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0]["url"] != "https://fal.media/q.png" {
+		t.Errorf("response not in OpenAI format: %s", result.Raw)
+	}
+	if statusCalls < 2 {
+		t.Errorf("expected polling to hit status at least twice, got %d", statusCalls)
+	}
+}
+
 func TestParseFalImageSize(t *testing.T) {
 	if s := parseFalImageSize("1024x1536"); s == nil || s.Width != 1024 || s.Height != 1536 {
 		t.Errorf("1024x1536: got %+v", s)

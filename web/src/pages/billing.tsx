@@ -54,6 +54,7 @@ export default function RedemptionCodesPage() {
   const [createdCode, setCreatedCode] = useState("")
   const [copied, setCopied] = useState(false)
   const [copiedCodeID, setCopiedCodeID] = useState<number | null>(null)
+  const [statusTab, setStatusTab] = useState<"available" | "redeemed">("available")
   const copiedCodeTimer = useRef<number | null>(null)
 
   const load = useCallback(async () => {
@@ -82,9 +83,10 @@ export default function RedemptionCodesPage() {
   const issuedValue = codes.reduce((sum, code) => sum + code.amount_micro_usd, 0)
   const redeemedValue = codes.reduce((sum, code) => sum + (code.redeemed_at ? code.amount_micro_usd : 0), 0)
   const totalWalletBalance = users.reduce((sum, user) => sum + user.wallet_balance_micro_usd, 0)
-  const totalPages = Math.max(1, Math.ceil(codes.length / PAGE_SIZE))
+  const filteredCodes = codes.filter((code) => statusTab === "available" ? !code.redeemed_at : !!code.redeemed_at)
+  const totalPages = Math.max(1, Math.ceil(filteredCodes.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
-  const visibleCodes = codes.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  const visibleCodes = filteredCodes.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   async function handleCreate() {
     const amountUSD = Number(amount)
@@ -170,32 +172,37 @@ export default function RedemptionCodesPage() {
         ))}
       </div>
 
+      <div className="flex w-fit items-center rounded-lg border bg-muted/35 p-1" role="tablist" aria-label="Redemption code status">
+        {([["available", "Available"], ["redeemed", "Redeemed"]] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={statusTab === value} onClick={() => { if (value === statusTab) return; setStatusTab(value); setPage(1) }} className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${statusTab === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{t(label)}</button>)}
+      </div>
+
       <div className="data-panel">
         <Table>
           <TableHeader><TableRow>
             <TableHead>{t("Code")}</TableHead><TableHead>{t("Value")}</TableHead><TableHead>{t("Status")}</TableHead>
-            <TableHead>{t("Redeemed by")}</TableHead><TableHead>{t("Created")}</TableHead><TableHead>{t("Redeemed")}</TableHead>
+            <TableHead>{t("Redeemed by")}</TableHead><TableHead>{t("Created")}</TableHead><TableHead>{t("Redeemed at")}</TableHead>
           </TableRow></TableHeader>
           <TableBody>
             {loading ? (
               <TableRow><TableCell colSpan={6} className="h-28 text-center text-muted-foreground">{t("Loading billing data…")}</TableCell></TableRow>
-            ) : codes.length === 0 ? (
-              <TableRow><TableCell colSpan={6} className="h-32 text-center text-muted-foreground">{t("No redemption codes yet.")}</TableCell></TableRow>
+            ) : filteredCodes.length === 0 ? (
+              <TableRow><TableCell colSpan={6} className="h-32 text-center text-muted-foreground">{statusTab === "available" ? t("No available codes.") : t("No redeemed codes yet.")}</TableCell></TableRow>
             ) : visibleCodes.map((code) => {
               const redeemedBy = users.find((user) => user.id === code.redeemed_by_user_id)
               return <TableRow key={code.id}>
                 <TableCell>
                   <div className="flex items-center gap-2">
-                    <code className="font-mono text-sm">{code.code || code.code_preview}</code>
-                    {!code.redeemed_at && code.code && (
+                    <code className="font-mono text-sm">{code.code_preview}</code>
+                    {!code.redeemed_at && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon"
                         className="size-7 shrink-0"
+                        disabled={!code.code}
                         onClick={() => copyAvailableCode(code)}
                         aria-label={copiedCodeID === code.id ? "Redemption code copied" : "Copy redemption code"}
-                        title={copiedCodeID === code.id ? t("Copied") : t("Copy code")}
+                        title={!code.code ? t("This code predates encryption and cannot be copied.") : copiedCodeID === code.id ? t("Copied") : t("Copy code")}
                       >
                         {copiedCodeID === code.id
                           ? <Check className="size-3.5 text-emerald-600" />
@@ -214,7 +221,7 @@ export default function RedemptionCodesPage() {
           </TableBody>
         </Table>
       </div>
-      <DataPagination page={currentPage} total={codes.length} loading={loading} onPageChange={setPage} />
+      <DataPagination page={currentPage} total={filteredCodes.length} loading={loading} onPageChange={setPage} />
 
       <Dialog open={createOpen} onOpenChange={closeCreateDialog}>
         <DialogContent>

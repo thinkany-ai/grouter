@@ -15,6 +15,7 @@ func SetupRouter() *gin.Engine {
 	{
 		account.GET("/auth/me", CurrentUser)
 		account.POST("/auth/logout", Logout)
+		account.PUT("/auth/password", ChangePassword)
 		account.GET("/apikeys", ListApiKeys)
 		account.GET("/apikeys/:id", GetApiKey)
 		account.POST("/apikeys", CreateApiKey)
@@ -45,6 +46,9 @@ func SetupRouter() *gin.Engine {
 		admin.DELETE("/routes/:id", DeleteRoute)
 		admin.GET("/redemption-codes", ListRedemptionCodes)
 		admin.POST("/redemption-codes", CreateRedemptionCode)
+		admin.GET("/settings/storage", GetStorageSettings)
+		admin.PUT("/settings/storage", UpdateStorageSettings)
+		admin.POST("/settings/storage/test", TestStorageSettings)
 		admin.GET("/users", ListUsers)
 		admin.POST("/users", CreateUser)
 		admin.POST("/users/:id/credit", CreditUser)
@@ -55,6 +59,7 @@ func SetupRouter() *gin.Engine {
 	{
 		v1.POST("/chat/completions", relay.ChatCompletions)
 		v1.POST("/images/generations", relay.ImagesGenerations)
+		v1.GET("/images/generations/:id", relay.GetImageGeneration)
 		v1.GET("/models", relay.ListModels)
 	}
 

@@ -180,6 +180,20 @@ func AuthenticateUser(username, password string) (*User, error) {
 	return &user, nil
 }
 
+func UpdateUserPassword(userID int, newPassword string) error {
+	passwordHash, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	return DB.Model(&User{}).Where("id = ?", userID).Update("password_hash", passwordHash).Error
+}
+
+// DeleteOtherUserSessions revokes every session of the user except the one
+// identified by keepToken, so a password change signs out other devices.
+func DeleteOtherUserSessions(userID int, keepToken string) error {
+	return DB.Where("user_id = ? AND token_hash <> ?", userID, hashToken(keepToken)).Delete(&UserSession{}).Error
+}
+
 func CreateUserSession(userID int) (string, error) {
 	token, err := randomToken("gr-session-", 32)
 	if err != nil {

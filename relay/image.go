@@ -19,27 +19,56 @@ type ImageProvider interface {
 	GenerateImage(provider *model.Provider, req *ImageRequest) (*ImageResult, error)
 }
 
+// ImageTaskSubmitter is implemented by task-based image adapters (fal, kie,
+// apimart) that can prove a key/model works by submitting a job without
+// waiting for the result. Connectivity tests prefer it: they pass as soon as
+// the upstream accepts the task.
+type ImageTaskSubmitter interface {
+	SubmitImageTask(provider *model.Provider, req *ImageRequest) error
+}
+
 func (p *OpenAIProvider) GenerateImage(provider *model.Provider, req *ImageRequest) (*ImageResult, error) {
+	auth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+provider.Key) }
+	if len(req.ImageList) > 0 {
+		// Same model serves edits on OpenAI's dedicated endpoint unless an
+		// explicit edit model id is configured.
+		url := apiEndpointURL(provider.DefaultBaseURL(), "/v1/images/edits")
+		return doImageEditRequest(req, url, auth)
+	}
 	url := apiEndpointURL(provider.DefaultBaseURL(), "/v1/images/generations")
-	return doImageRequest(req, url, func(r *http.Request) {
-		r.Header.Set("Authorization", "Bearer "+provider.Key)
-	})
+	return doImageRequest(req, url, auth)
 }
 
 func (p *AzureProvider) GenerateImage(provider *model.Provider, req *ImageRequest) (*ImageResult, error) {
+	auth := func(r *http.Request) { r.Header.Set("api-key", provider.Key) }
+	if len(req.ImageList) > 0 {
+		url := fmt.Sprintf("%s/openai/deployments/%s/images/edits?api-version=%s",
+			provider.DefaultBaseURL(), editModelOrDefault(req), azureAPIVersion)
+		return doImageEditRequest(req, url, auth)
+	}
 	url := fmt.Sprintf("%s/openai/deployments/%s/images/generations?api-version=%s",
 		provider.DefaultBaseURL(), req.Model, azureAPIVersion)
-	return doImageRequest(req, url, func(r *http.Request) {
-		r.Header.Set("api-key", provider.Key)
-	})
+	return doImageRequest(req, url, auth)
 }
 
 // Gemini exposes Imagen through its OpenAI compatibility endpoint
 func (p *GeminiProvider) GenerateImage(provider *model.Provider, req *ImageRequest) (*ImageResult, error) {
+	if len(req.ImageList) > 0 {
+		return nil, fmt.Errorf("provider does not support image editing")
+	}
 	url := fmt.Sprintf("%s/v1beta/openai/images/generations", provider.DefaultBaseURL())
 	return doImageRequest(req, url, func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+provider.Key)
 	})
+}
+
+// editModelOrDefault picks the model id used for an edit request: the
+// configured edit model when present, otherwise the regular upstream model.
+func editModelOrDefault(req *ImageRequest) string {
+	if req.EditModel != "" {
+		return req.EditModel
+	}
+	return req.Model
 }
 
 // doImageRequest posts an OpenAI-format image request and returns the raw
@@ -69,7 +98,7 @@ func doImageRequest(req *ImageRequest, url string, setAuth func(*http.Request)) 
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(raw))
+		return nil, newUpstreamError(resp.StatusCode, raw)
 	}
 
 	var meta struct {
@@ -87,10 +116,7 @@ func doImageRequest(req *ImageRequest, url string, setAuth func(*http.Request)) 
 func ImagesGenerations(c *gin.Context) {
 	start := time.Now()
 
-	appName := c.GetHeader("X-App-Name")
-	if appName == "" {
-		appName = "Unknown"
-	}
+	appName, appURL := appInfo(c)
 	apiKeyID, _ := c.Get("token_id")
 	apiKeyName, _ := c.Get("token_name")
 	requestID := ensureRequestID(c)
@@ -108,6 +134,12 @@ func ImagesGenerations(c *gin.Context) {
 		imageError(c, http.StatusBadRequest, "stream is not supported yet for image generation")
 		return
 	}
+	images, err := normalizeImageInputs(req.Image)
+	if err != nil {
+		imageError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.ImageList = images
 
 	route, err := resolveRoute(req.Model)
 	if err != nil || routeType(route) != model.ModelTypeImage || len(route.Members) == 0 {
@@ -115,54 +147,198 @@ func ImagesGenerations(c *gin.Context) {
 		return
 	}
 
+	if req.Async {
+		taskID, err := model.NewGenerationTaskID("imggen")
+		if err != nil {
+			imageError(c, http.StatusInternalServerError, "failed to create task id")
+			return
+		}
+		reqJSON, _ := json.Marshal(req)
+		task := &model.GenerationTask{
+			ID:          taskID,
+			CallType:    model.ModelTypeImage,
+			Model:       req.Model,
+			Status:      model.TaskStatusQueued,
+			RequestJSON: string(reqJSON),
+			ApiKeyID:    toInt(apiKeyID),
+			UserID:      c.GetInt("user_id"),
+			ApiKeyName:  toString(apiKeyName),
+			AppName:     appName,
+			RequestID:   requestID,
+		}
+		if err := model.CreateGenerationTask(task); err != nil {
+			imageError(c, http.StatusInternalServerError, "failed to create task: "+err.Error())
+			return
+		}
+		go runImageTask(task, req, route, apiKeyID, apiKeyName, appName, appURL, requestID)
+		c.JSON(http.StatusAccepted, taskEnvelope(task))
+		return
+	}
+
+	result, p, atomic, err := generateThroughRoute(&req, route)
+	if err != nil {
+		imageErrorFrom(c, http.StatusBadGateway, err)
+		logImageFailure(req, err.Error(), apiKeyID, apiKeyName, appName, appURL, start)
+		return
+	}
+
+	c.Data(http.StatusOK, "application/json", maybeRehostImages(result.Raw, requestID))
+	logImageCall(req, p, atomic, route, result, apiKeyID, apiKeyName, appName, appURL, requestID, start)
+}
+
+// generateThroughRoute runs the priority/weight failover loop shared by the
+// sync and async paths and returns the first successful result together with
+// the provider and atomic model that served it.
+func generateThroughRoute(req *ImageRequest, route *model.ModelRoute) (*ImageResult, *model.Provider, *model.ProviderModel, error) {
 	groups, memberByProvider := buildRouting(route.Members)
 
-	var lastErr error
+	routeErr := &RouteError{}
 	for _, group := range groups {
 		for _, p := range weightedShuffle(group) {
 			adapter, ok := GetProvider(&p).(ImageProvider)
 			if !ok {
-				lastErr = fmt.Errorf("provider %s does not support image generation", p.Name)
+				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{
+					Provider: p.Name,
+					Type:     "unsupported_provider",
+					Message:  fmt.Sprintf("provider %s does not support image generation", p.Name),
+				})
 				continue
 			}
 			atomic := memberByProvider[p.ID].ProviderModel
 
-			relayReq := req
+			relayReq := *req
 			relayReq.Model = atomic.UpstreamModel
+			relayReq.EditModel = atomic.EditUpstreamModel
 			relayReq.ExtraParams = parseExtraParams(atomic.ExtraParams)
+			relayReq.Async = false
+			relayReq.Image = nil // normalized into ImageList; never forwarded as-is
 
 			log.Printf("relay: image model=%s -> %s provider=%d(%s) priority=%d",
 				req.Model, atomic.UpstreamModel, p.ID, p.Name, p.Priority)
 
 			result, err := adapter.GenerateImage(&p, &relayReq)
 			if err != nil {
-				lastErr = err
+				attempt, ok := err.(*UpstreamError)
+				if !ok {
+					attempt = &UpstreamError{Type: "upstream_error", Message: err.Error()}
+				}
+				attempt.Provider = p.Name
+				routeErr.Attempts = append(routeErr.Attempts, attempt)
 				log.Printf("relay: image provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
 				continue
 			}
-
-			c.Data(http.StatusOK, "application/json", result.Raw)
-			logImageCall(req, &p, &atomic, route, result, apiKeyID, apiKeyName, appName, requestID, start)
-			return
+			return result, &p, &atomic, nil
 		}
 	}
 
-	errMsg := "all providers failed"
-	if lastErr != nil {
-		errMsg = "all providers failed, last error: " + lastErr.Error()
-	}
-	imageError(c, http.StatusBadGateway, errMsg)
+	return nil, nil, nil, routeErr
+}
 
+// runImageTask executes an async image generation in the background: it
+// drives the same failover loop as the sync path, then rehosts, bills and
+// stores the final response on the task.
+func runImageTask(task *model.GenerationTask, req ImageRequest, route *model.ModelRoute, apiKeyID, apiKeyName any, appName, appURL, requestID string) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("relay: image task %s panicked: %v", task.ID, r)
+			_ = model.FailGenerationTask(task.ID, "internal error while running task")
+		}
+	}()
+
+	start := time.Now()
+	if err := model.MarkGenerationTaskInProgress(task.ID); err != nil {
+		log.Printf("relay: image task %s: failed to mark in progress: %v", task.ID, err)
+	}
+
+	result, p, atomic, err := generateThroughRoute(&req, route)
+	if err != nil {
+		if failErr := model.FailGenerationTask(task.ID, encodeTaskError(err)); failErr != nil {
+			log.Printf("relay: image task %s: failed to store failure: %v", task.ID, failErr)
+		}
+		logImageFailure(req, err.Error(), apiKeyID, apiKeyName, appName, appURL, start)
+		return
+	}
+
+	finalBody := maybeRehostImages(result.Raw, requestID)
+	if err := model.CompleteGenerationTask(task.ID, string(finalBody)); err != nil {
+		log.Printf("relay: image task %s: failed to store result: %v", task.ID, err)
+	}
+	logImageCall(req, p, atomic, route, result, apiKeyID, apiKeyName, appName, appURL, requestID, start)
+}
+
+// GetImageGeneration handles GET /v1/images/generations/:id, the polling
+// endpoint for async image tasks. Tasks are only visible to the user that
+// owns the API key which created them.
+func GetImageGeneration(c *gin.Context) {
+	task, err := model.GetGenerationTask(c.Param("id"))
+	if err != nil || task.UserID != c.GetInt("user_id") {
+		imageError(c, http.StatusNotFound, "no task found with id: "+c.Param("id"))
+		return
+	}
+	c.JSON(http.StatusOK, taskEnvelope(task))
+}
+
+// taskEnvelope renders a task in an OpenAI-style async object shape
+// (mirroring the videos API): id/object/status plus, when finished, either
+// the standard Images API response under "result" or an "error" object.
+func taskEnvelope(task *model.GenerationTask) gin.H {
+	envelope := gin.H{
+		"id":         task.ID,
+		"object":     "image.generation",
+		"model":      task.Model,
+		"status":     task.Status,
+		"created_at": task.CreatedAt.Unix(),
+	}
+	if task.CompletedAt != nil {
+		envelope["completed_at"] = task.CompletedAt.Unix()
+	}
+	if task.Status == model.TaskStatusCompleted && task.ResultJSON != "" {
+		envelope["result"] = json.RawMessage(task.ResultJSON)
+	}
+	if task.Status == model.TaskStatusFailed {
+		envelope["error"] = decodeTaskError(task.ErrorMessage)
+	}
+	return envelope
+}
+
+func logImageFailure(req ImageRequest, errMsg string, apiKeyID, apiKeyName any, appName, appURL string, start time.Time) {
 	go model.CreateCallLog(&model.CallLog{
 		Model:        req.Model,
 		CallType:     model.ModelTypeImage,
 		AppName:      appName,
+		AppURL:       appURL,
+		Async:        req.Async,
 		DurationMs:   time.Since(start).Milliseconds(),
 		Status:       "error",
 		ErrorMessage: errMsg,
 		ApiKeyID:     toInt(apiKeyID),
 		ApiKeyName:   toString(apiKeyName),
 	})
+}
+
+// imageErrorFrom relays a failure with the upstream's own status code, error
+// type and provider when they're known.
+func imageErrorFrom(c *gin.Context, status int, err error) {
+	c.JSON(status, gin.H{"error": errorPayload(err, "upstream_error")})
+}
+
+// Task failures are stored as the JSON error object so polling returns the
+// same shape the synchronous endpoint would have. Older rows hold a bare
+// message, which decodeTaskError still renders.
+func encodeTaskError(err error) string {
+	payload, marshalErr := json.Marshal(errorPayload(err, "upstream_error"))
+	if marshalErr != nil {
+		return err.Error()
+	}
+	return string(payload)
+}
+
+func decodeTaskError(stored string) map[string]any {
+	var payload map[string]any
+	if json.Unmarshal([]byte(stored), &payload) == nil && payload["message"] != nil {
+		return payload
+	}
+	return map[string]any{"message": stored, "type": "upstream_error"}
 }
 
 func imageError(c *gin.Context, status int, msg string) {
@@ -178,7 +354,7 @@ func imageError(c *gin.Context, status int, msg string) {
 // logImageCall persists a CallLog for a successful image generation.
 // Cost = images × the atomic model's per-image price (plus token cost when
 // the upstream reports usage); charged uses the route's selling prices.
-func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderModel, route *model.ModelRoute, result *ImageResult, apiKeyID, apiKeyName any, appName, requestID string, start time.Time) {
+func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderModel, route *model.ModelRoute, result *ImageResult, apiKeyID, apiKeyName any, appName, appURL, requestID string, start time.Time) {
 	entry := &model.CallLog{
 		Model:              req.Model,
 		UpstreamModel:      atomic.UpstreamModel,
@@ -190,6 +366,8 @@ func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderMod
 		ApiKeyID:           toInt(apiKeyID),
 		ApiKeyName:         toString(apiKeyName),
 		AppName:            appName,
+		AppURL:             appURL,
+		Async:              req.Async,
 		ImageCount:         result.ImageCount,
 		ImagePriceMicroUSD: atomic.ImagePriceMicroUSD,
 		DurationMs:         time.Since(start).Milliseconds(),

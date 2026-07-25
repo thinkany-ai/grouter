@@ -125,7 +125,8 @@ Available model endpoints:
 | --- | --- | --- |
 | `GET` | `/api/v1/models` | List available public models. |
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
-| `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. |
+| `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
+| `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
 
 ## Deployment
 

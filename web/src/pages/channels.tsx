@@ -70,10 +70,12 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   9: { label: "MiniMax Token Plan", name: "minimax", api_type: "anthropic", base_url: "https://api.minimax.io/anthropic", test_model: "MiniMax-M3" },
   10: { label: "GLM Coding Plan", name: "glm", api_type: "anthropic", base_url: "https://api.z.ai/api/anthropic", test_model: "GLM-5.2" },
   7: { label: "Fal", name: "fal", api_type: "other", base_url: "https://fal.run", test_model: "fal-ai/flux/schnell" },
+  11: { label: "Kie", name: "kie", api_type: "other", base_url: "https://api.kie.ai", test_model: "gpt-image-2-text-to-image" },
+  12: { label: "APIMart", name: "apimart", api_type: "other", base_url: "https://api.apimart.ai", test_model: "gpt-image-2" },
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
-const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 5]
+const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 5]
 
 // Legacy types kept for existing rows but no longer offered in the picker
 const TYPE_LABELS: Record<number, string> = {
@@ -92,8 +94,11 @@ const apiTypeLabel = (value: string) =>
   (value === "openai-image" ? "Other" : value) // legacy value
 
 // Preview of the endpoint a connectivity test actually calls, per API type
-const testEndpointFor = (baseUrl: string, apiType: string, testModel: string) => {
+// and provider type (task-based providers have fixed submit endpoints)
+const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, type: number) => {
   const base = (baseUrl || "https://api.example.com").replace(/\/+$/, "")
+  if (type === 11) return `${base}/api/v1/jobs/createTask` // Kie
+  if (type === 12) return `${base}/v1/images/generations` // APIMart
   switch (apiType) {
     case "anthropic":
       return `${base}/v1/messages`
@@ -578,7 +583,7 @@ export default function ProvidersPage() {
                 {t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost.")}
               </p>
               <p className="text-xs text-muted-foreground">
-                {t("Test endpoint:")} <span className="break-all font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model)}</span>
+                {t("Test endpoint:")} <span className="break-all font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model, Number(form.type))}</span>
               </p>
             </div>
 

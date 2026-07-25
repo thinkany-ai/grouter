@@ -18,6 +18,8 @@ type CallLog struct {
 	ApiKeyID                     int       `json:"api_key_id" gorm:"index"`
 	ApiKeyName                   string    `json:"api_key_name" gorm:"size:128"`
 	AppName                      string    `json:"app_name" gorm:"size:128"`
+	AppURL                       string    `json:"app_url" gorm:"size:512"` // from X-App-URL or Referer
+	Async                        bool      `json:"async" gorm:"not null;default:false"` // served as a background task (async: true)
 	CallType                     string    `json:"call_type" gorm:"size:32;index;default:chat"` // "chat" or "image"
 	RequestID                    string    `json:"request_id" gorm:"size:64;index"` // client-provided X-Request-Id or generated
 	Stream                       bool      `json:"stream"`

@@ -41,9 +41,8 @@ function maskKey(key: string): string {
   return `${key.slice(0, 5)}...${key.slice(-3)}`
 }
 
-function formatDate(dateStr: string | null): string {
-  if (!dateStr) return "Never"
-  return new Date(dateStr).toLocaleDateString("en-US", {
+function formatDate(dateStr: string): string {
+  return new Date(dateStr).toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -51,7 +50,7 @@ function formatDate(dateStr: string | null): string {
 }
 
 function formatDateTime(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString("en-US", {
+  return new Date(dateStr).toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -62,8 +61,7 @@ function formatMoney(microUSD: number): string {
   return `$${(microUSD / 1_000_000).toFixed(2)}`
 }
 
-function formatRelativeTime(dateStr: string | null): string {
-  if (!dateStr) return "Never"
+function formatRelativeTime(dateStr: string, justNowLabel: string): string {
   const elapsedSeconds = (new Date(dateStr).getTime() - Date.now()) / 1000
   const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
     ["year", 31_536_000],
@@ -80,7 +78,7 @@ function formatRelativeTime(dateStr: string | null): string {
       )
     }
   }
-  return "Just now"
+  return justNowLabel
 }
 
 function localDateTimeInputMin(): string {
@@ -125,8 +123,8 @@ export default function TokensPage() {
       setTokens(data || [])
     } catch (err) {
       toast({
-        title: "Failed to load API keys",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to load API keys"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -142,7 +140,7 @@ export default function TokensPage() {
     if (!createName.trim()) return
     const limitUSD = createLimit === "" ? 0 : Number(createLimit)
     if (!Number.isFinite(limitUSD) || limitUSD < 0) {
-      toast({ title: "Invalid spending limit", description: "Enter a positive amount or leave it blank for unlimited usage.", variant: "destructive" })
+      toast({ title: t("Invalid spending limit"), description: t("Enter a positive amount or leave it blank for unlimited usage."), variant: "destructive" })
       return
     }
     setCreating(true)
@@ -152,7 +150,7 @@ export default function TokensPage() {
         limit_micro_usd: Math.round(limitUSD * 1_000_000),
         expired_at: createExpiry ? new Date(createExpiry).toISOString() : null,
       })
-      toast({ title: "API key created", description: "New API key has been created successfully." })
+      toast({ title: t("API key created"), description: t("New API key has been created successfully.") })
       setCreateOpen(false)
       setCreateName("")
       setCreateLimit("")
@@ -160,8 +158,8 @@ export default function TokensPage() {
       await loadTokens()
     } catch (err) {
       toast({
-        title: "Failed to create API key",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to create API key"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -174,15 +172,15 @@ export default function TokensPage() {
     setEditing(true)
     try {
       await updateApiKey(editToken.id, { name: editName.trim() })
-      toast({ title: "API key updated", description: "API key name has been updated." })
+      toast({ title: t("API key updated"), description: t("API key name has been updated.") })
       setEditOpen(false)
       setEditToken(null)
       setEditName("")
       await loadTokens()
     } catch (err) {
       toast({
-        title: "Failed to update API key",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to update API key"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -195,14 +193,14 @@ export default function TokensPage() {
     setDeleting(true)
     try {
       await deleteApiKey(deleteTarget.id)
-      toast({ title: "API key deleted", description: "API key has been deleted." })
+      toast({ title: t("API key deleted"), description: t("API key has been deleted.") })
       setDeleteOpen(false)
       setDeleteTarget(null)
       await loadTokens()
     } catch (err) {
       toast({
-        title: "Failed to delete API key",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to delete API key"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     } finally {
@@ -215,14 +213,14 @@ export default function TokensPage() {
     try {
       await updateApiKey(token.id, { status: newStatus })
       toast({
-        title: "Status updated",
-        description: `API key "${token.name}" is now ${newStatus === 1 ? "enabled" : "disabled"}.`,
+        title: t("Status updated"),
+        description: newStatus === 1 ? t('API key "{name}" is now enabled.', { name: token.name }) : t('API key "{name}" is now disabled.', { name: token.name }),
       })
       await loadTokens()
     } catch (err) {
       toast({
-        title: "Failed to update status",
-        description: err instanceof Error ? err.message : "Unknown error",
+        title: t("Failed to update status"),
+        description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
     }
@@ -231,11 +229,11 @@ export default function TokensPage() {
   async function handleCopyKey(key: string) {
     try {
       await navigator.clipboard.writeText(key)
-      toast({ title: "Copied", description: "API key copied to clipboard." })
+      toast({ title: t("Copied"), description: t("API key copied to clipboard.") })
     } catch {
       toast({
-        title: "Copy failed",
-        description: "Unable to copy to clipboard.",
+        title: t("Copy failed"),
+        description: t("Unable to copy to clipboard."),
         variant: "destructive",
       })
     }
@@ -297,7 +295,7 @@ export default function TokensPage() {
           <RefreshButton loading={loading} onRefresh={loadTokens} />
           <Button onClick={() => setCreateOpen(true)}>
             <Plus className="mr-2 h-4 w-4" />
-            Create API Key
+            {t("Create API Key")}
           </Button>
         </div>
       </div>
@@ -328,13 +326,13 @@ export default function TokensPage() {
             {loading ? (
               <TableRow>
                 <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
-                  Loading...
+                  {t("Loading…")}
                 </TableCell>
               </TableRow>
             ) : tokens.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
-                  No API keys found. Create one to get started.
+                  {t("No API keys found. Create one to get started.")}
                 </TableCell>
               </TableRow>
             ) : (
@@ -362,16 +360,16 @@ export default function TokensPage() {
                       className="cursor-pointer"
                       onClick={() => handleToggleStatus(token)}
                     >
-                      {token.status === 1 ? "Enabled" : "Disabled"}
+                      {token.status === 1 ? t("Enabled") : t("Disabled")}
                     </Badge>
                   </TableCell>
                   <TableCell className="whitespace-nowrap font-mono text-sm tabular-nums">
-                    {formatMoney(token.spent_micro_usd)} / {token.limit_micro_usd > 0 ? formatMoney(token.limit_micro_usd) : "Unlimited"}
+                    {formatMoney(token.spent_micro_usd)} / {token.limit_micro_usd > 0 ? formatMoney(token.limit_micro_usd) : t("Unlimited")}
                   </TableCell>
-                  <TableCell>{formatDate(token.expired_at)}</TableCell>
+                  <TableCell>{token.expired_at ? formatDate(token.expired_at) : t("Never")}</TableCell>
                   <TableCell>{formatDateTime(token.created_at)}</TableCell>
                   <TableCell title={token.last_used_at ? new Date(token.last_used_at).toLocaleString() : undefined} className="whitespace-nowrap">
-                    {formatRelativeTime(token.last_used_at)}
+                    {token.last_used_at ? formatRelativeTime(token.last_used_at, t("Just now")) : t("Never")}
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
@@ -406,17 +404,17 @@ export default function TokensPage() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Create API Key</DialogTitle>
+            <DialogTitle>{t("Create API Key")}</DialogTitle>
             <DialogDescription>
-              Create a key for {user?.username ?? "your account"}. The token will be generated automatically.
+              {t("Create a key for {name}. The token will be generated automatically.", { name: user?.username ?? t("your account") })}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
-              <Label htmlFor="create-name">Name</Label>
+              <Label htmlFor="create-name">{t("Name")}</Label>
               <Input
                 id="create-name"
-                placeholder="e.g. Production app"
+                placeholder={t("e.g. Production app")}
                 value={createName}
                 onChange={(e) => setCreateName(e.target.value)}
                 autoFocus
@@ -427,21 +425,21 @@ export default function TokensPage() {
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="grid gap-2">
-                <Label htmlFor="create-limit">Spending limit (USD)</Label>
+                <Label htmlFor="create-limit">{t("Spending limit (USD)")}</Label>
                 <Input
                   id="create-limit"
                   type="number"
                   min="0"
                   step="0.01"
                   inputMode="decimal"
-                  placeholder="Unlimited"
+                  placeholder={t("Unlimited")}
                   value={createLimit}
                   onChange={(e) => setCreateLimit(e.target.value)}
                 />
-                <p className="text-xs text-muted-foreground">Leave blank for unlimited usage.</p>
+                <p className="text-xs text-muted-foreground">{t("Leave blank for unlimited usage.")}</p>
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="create-expiry">Expires</Label>
+                <Label htmlFor="create-expiry">{t("Expires")}</Label>
                 <Input
                   id="create-expiry"
                   type="datetime-local"
@@ -449,16 +447,16 @@ export default function TokensPage() {
                   value={createExpiry}
                   onChange={(e) => setCreateExpiry(e.target.value)}
                 />
-                <p className="text-xs text-muted-foreground">Leave blank to never expire.</p>
+                <p className="text-xs text-muted-foreground">{t("Leave blank to never expire.")}</p>
               </div>
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button onClick={handleCreate} disabled={creating || !createName.trim()}>
-              {creating ? "Creating..." : "Create"}
+              {creating ? t("Creating…") : t("Create")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -468,14 +466,14 @@ export default function TokensPage() {
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Edit API Key</DialogTitle>
+            <DialogTitle>{t("Edit API Key")}</DialogTitle>
             <DialogDescription>
-              Update the token name.
+              {t("Update the token name.")}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
-              <Label htmlFor="edit-name">Name</Label>
+              <Label htmlFor="edit-name">{t("Name")}</Label>
               <Input
                 id="edit-name"
                 value={editName}
@@ -488,10 +486,10 @@ export default function TokensPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditOpen(false)}>
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button onClick={handleEdit} disabled={editing || !editName.trim()}>
-              {editing ? "Saving..." : "Save"}
+              {editing ? t("Saving…") : t("Save")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -501,17 +499,17 @@ export default function TokensPage() {
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete API Key</DialogTitle>
+            <DialogTitle>{t("Delete API Key")}</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete token "{deleteTarget?.name}"? This action cannot be undone.
+              {t('Are you sure you want to delete "{name}"? This action cannot be undone.', { name: deleteTarget?.name ?? "" })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteOpen(false)}>
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button variant="destructive" onClick={handleDelete} disabled={deleting}>
-              {deleting ? "Deleting..." : "Delete"}
+              {deleting ? t("Deleting…") : t("Delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

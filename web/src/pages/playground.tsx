@@ -65,14 +65,17 @@ export default function PlaygroundPage() {
   const load = useCallback(async () => {
     try {
       const [keys, list] = await Promise.all([listApiKeys(), listPlaygroundModels()])
+      // The playground only exposes routes; direct models stay callable via
+      // the API but would clutter the picker.
+      const routes = list.filter(m => m.source === "route")
       setApiKeys(keys.filter(k => k.status === 1))
-      setModels(list)
+      setModels(routes)
       setSelectedKey(k => k || (keys.find(x => x.status === 1)?.key ?? ""))
-      setSelectedModel(m => m || (list[0]?.name ?? ""))
+      setSelectedModel(m => m || (routes[0]?.name ?? ""))
     } catch (err) {
-      toast({ title: "Failed to load playground data", description: err instanceof Error ? err.message : "Unknown error", variant: "destructive" })
+      toast({ title: t("Failed to load playground data"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
     }
-  }, [toast])
+  }, [toast, t])
   useEffect(() => { load() }, [load])
 
   const modelType = useMemo(() => models.find(m => m.name === selectedModel)?.type ?? "chat", [models, selectedModel])
@@ -95,8 +98,8 @@ export default function PlaygroundPage() {
   const send = async () => {
     const text = input.trim()
     if (!text || sending) return
-    if (!selectedKey) { setError("Create an API key first"); return }
-    if (!selectedModel) { setError("Pick a model first"); return }
+    if (!selectedKey) { setError(t("Create an API key first")); return }
+    if (!selectedModel) { setError(t("Pick a model first")); return }
     setError(null)
     setInput("")
     setSending(true)
@@ -113,7 +116,7 @@ export default function PlaygroundPage() {
         const body = await res.json()
         if (!res.ok) throw new Error(body?.error?.message || `API error ${res.status}`)
         const images = (body.data || []).map((d: { url?: string; b64_json?: string }) => d.url || (d.b64_json ? `data:image/png;base64,${d.b64_json}` : "")).filter(Boolean)
-        setMessages(prev => [...prev, { role: "assistant", content: images.length ? "" : "(no images returned)", images, raw: body }])
+        setMessages(prev => [...prev, { role: "assistant", content: images.length ? "" : t("(no images returned)"), images, raw: body }])
         setLastCall({ promptTokens: body.usage?.input_tokens ?? 0, cachedTokens: 0, completionTokens: body.usage?.output_tokens ?? 0, durationMs: Math.round(performance.now() - started) })
       } else {
         const history = [...messages.filter(m => !m.images && m.content), { role: "user" as const, content: text }]
@@ -178,7 +181,7 @@ export default function PlaygroundPage() {
         })
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Request failed")
+      setError(err instanceof Error ? err.message : t("Request failed"))
     } finally {
       setSending(false)
     }
@@ -192,32 +195,29 @@ export default function PlaygroundPage() {
     <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[280px_1fr]">
       {/* Config panel */}
       <div className="space-y-4 self-start rounded-lg border bg-card p-4">
-        <div className="grid gap-2"><Label>API key</Label>
+        <div className="grid gap-2"><Label>{t("API Key")}</Label>
           <Select value={selectedKey} onValueChange={v => setSelectedKey(String(v))} items={apiKeys.map(k => ({ value: k.key, label: k.name }))}>
             <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>{apiKeys.map(k => <SelectItem key={k.id} value={k.key}>{k.name}</SelectItem>)}</SelectContent>
           </Select></div>
-        <div className="grid gap-2"><Label>Model</Label>
+        <div className="grid gap-2"><Label>{t("Model")}</Label>
           <Select value={selectedModel} onValueChange={v => { setSelectedModel(String(v)); setMessages([]); setLastCall(null); setError(null) }} items={models.map(m => ({ value: m.name, label: m.name }))}>
             <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {models.some(m => m.source === "route") && <SelectGroup>
-                <SelectLabel>Routes</SelectLabel>
-                {models.filter(m => m.source === "route").map(m => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
+              {models.some(m => m.type !== "image") && <SelectGroup>
+                <SelectLabel>{t("Text models")}</SelectLabel>
+                {models.filter(m => m.type !== "image").map(m => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
               </SelectGroup>}
-              {models.some(m => m.source === "model") && <SelectGroup>
-                <SelectLabel>Models</SelectLabel>
-                {models.filter(m => m.source === "model").map(m => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
+              {models.some(m => m.type === "image") && <SelectGroup>
+                <SelectLabel>{t("Image models")}</SelectLabel>
+                {models.filter(m => m.type === "image").map(m => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
               </SelectGroup>}
             </SelectContent>
           </Select>
-          <div className="flex gap-1.5">
-            {selectedModel && <Badge variant="outline" className="w-fit">{models.find(m => m.name === selectedModel)?.source === "route" ? "route" : "model"}</Badge>}
-            {modelType === "image" && <Badge variant="secondary" className="w-fit">image generation</Badge>}
-          </div></div>
+          {modelType === "image" && <Badge variant="secondary" className="w-fit">{t("Image generation")}</Badge>}</div>
         <div className="grid gap-2">
-          <div className="flex items-center justify-between"><Label>Params</Label><Button variant="outline" size="sm" onClick={addParam}><Plus className="mr-1 h-3.5 w-3.5"/>Add</Button></div>
-          {params.length === 0 && <p className="rounded-md border border-dashed px-2 py-2 text-center text-xs text-muted-foreground">No extra params.</p>}
+          <div className="flex items-center justify-between"><Label>{t("Params")}</Label><Button variant="outline" size="sm" onClick={addParam}><Plus className="mr-1 h-3.5 w-3.5"/>{t("Add")}</Button></div>
+          {params.length === 0 && <p className="rounded-md border border-dashed px-2 py-2 text-center text-xs text-muted-foreground">{t("No extra params.")}</p>}
           {params.map((p, i) => <div key={i} className="grid grid-cols-[1fr_1fr_28px] items-center gap-1.5">
             <Input value={p.key} onChange={e => setParamAt(i, { key: e.target.value })} placeholder="temperature" className="font-mono text-xs"/>
             <Input value={p.value} onChange={e => setParamAt(i, { value: e.target.value })} placeholder="0.2" className="font-mono text-xs"/>
@@ -225,18 +225,18 @@ export default function PlaygroundPage() {
           </div>)}
         </div>
         {lastCall && <div className="space-y-1 rounded-md border bg-muted/25 p-3 text-xs text-muted-foreground">
-          <div className="font-medium text-foreground">Last request</div>
+          <div className="font-medium text-foreground">{t("Last request")}</div>
           <div>{lastCall.durationMs.toLocaleString()} ms</div>
           <div>{lastCall.promptTokens.toLocaleString()} in{lastCall.cachedTokens > 0 && ` (${lastCall.cachedTokens.toLocaleString()} cached)`} · {lastCall.completionTokens.toLocaleString()} out</div>
         </div>}
-        <Button variant="outline" size="sm" className="w-full" onClick={() => { setMessages([]); setLastCall(null); setError(null) }} disabled={!messages.length}><Trash2 className="mr-2 h-3.5 w-3.5"/>Clear conversation</Button>
+        <Button variant="outline" size="sm" className="w-full" onClick={() => { setMessages([]); setLastCall(null); setError(null) }} disabled={!messages.length}><Trash2 className="mr-2 h-3.5 w-3.5"/>{t("Clear conversation")}</Button>
       </div>
 
       {/* Chat area */}
       <div className="flex min-h-0 flex-col rounded-lg border bg-card">
         <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden p-4">
           {messages.length === 0 && <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            {modelType === "image" ? "Describe an image to generate." : "Send a message to start debugging."}
+            {modelType === "image" ? t("Describe an image to generate.") : t("Send a message to start debugging.")}
           </div>}
           {messages.map((m, i) => <div key={i} className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
             <div className={m.role === "user"
@@ -248,12 +248,12 @@ export default function PlaygroundPage() {
                 : <div className="whitespace-pre-wrap break-words">{m.content}</div>)}
               {!m.content && !m.reasoning && !m.images?.length && (sending && i === messages.length - 1
                 ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground"/>
-                : <div className="text-xs italic text-muted-foreground">(empty response)</div>)}
+                : <div className="text-xs italic text-muted-foreground">{t("(empty response)")}</div>)}
               {m.images && <div className="flex flex-wrap gap-2">{m.images.map((src, j) => <img key={j} src={src} alt="generated" className="max-h-64 rounded-md"/>)}</div>}
               {m.raw != null && <div className={m.role === "user" ? "-mb-1 mt-1 flex justify-end" : "-mb-1 mt-1"}>
                 <button
                   className={"flex items-center gap-1 text-[11px] " + (m.role === "user" ? "text-primary-foreground/70 hover:text-primary-foreground" : "text-muted-foreground/70 hover:text-muted-foreground")}
-                  onClick={() => setJsonView({ title: m.role === "user" ? "Request JSON" : "Response JSON", data: m.raw })}
+                  onClick={() => setJsonView({ title: m.role === "user" ? t("Request JSON") : t("Response JSON"), data: m.raw })}
                   aria-label="View JSON"
                 ><Braces className="h-3 w-3"/>JSON</button>
               </div>}
@@ -266,7 +266,7 @@ export default function PlaygroundPage() {
           <span className="max-h-16 overflow-y-auto break-words font-mono text-xs leading-relaxed">{error}</span>
         </div>}
         <div className="flex items-stretch gap-2 border-t p-3">
-          <Textarea rows={1} value={input} placeholder={modelType === "image" ? "A serene mountain lake at sunrise…" : "Type a message… (Enter to send, Shift+Enter for newline)"}
+          <Textarea rows={1} value={input} placeholder={modelType === "image" ? t("A serene mountain lake at sunrise…") : t("Type a message… (Enter to send, Shift+Enter for newline)")}
             onChange={e => setInput(e.target.value)}
             onCompositionStart={() => { composingRef.current = true }}
             onCompositionEnd={() => { composingRef.current = false }}

@@ -31,6 +31,10 @@ func GetProvider(p *model.Provider) Provider {
 			return &GeminiProvider{}
 		case model.ProviderTypeFal:
 			return &FalProvider{}
+		case model.ProviderTypeKie:
+			return &KieProvider{}
+		case model.ProviderTypeAPIMart:
+			return &APIMartProvider{}
 		default:
 			return &OpenAIProvider{}
 		}
@@ -46,6 +50,10 @@ func GetProvider(p *model.Provider) Provider {
 		return &GeminiProvider{}
 	case model.ProviderTypeFal:
 		return &FalProvider{}
+	case model.ProviderTypeKie:
+		return &KieProvider{}
+	case model.ProviderTypeAPIMart:
+		return &APIMartProvider{}
 	default:
 		return &OpenAIProvider{}
 	}
