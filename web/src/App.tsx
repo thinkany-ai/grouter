@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from "react-router-dom"
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from "react-router"
 import { AuthProvider, useAuth } from "@/lib/auth"
 import { ToastProvider, Toaster } from "@/components/ui/toast"
 import { Layout } from "@/components/layout"

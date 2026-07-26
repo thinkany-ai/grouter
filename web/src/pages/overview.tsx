@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Check, Copy, ExternalLink, KeyRound, Plus, TerminalSquare } from "lucide-react"
-import { useNavigate } from "react-router-dom"
+import { useNavigate } from "react-router"
 
 import { getRuntimeMeta, listApiKeys, listPlaygroundModels, type ApiKey, type PlaygroundModel } from "@/lib/api"
 import { Button } from "@/components/ui/button"

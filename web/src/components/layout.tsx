@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Outlet, NavLink, useNavigate } from "react-router-dom"
+import { Outlet, NavLink, useNavigate } from "react-router"
 import { useAuth } from "@/lib/auth"
 import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, LayoutDashboard, BookOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
