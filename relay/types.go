@@ -1,5 +1,7 @@
 package relay
 
+import "encoding/json"
+
 // OpenAI-compatible request/response types
 
 type ChatRequest struct {
@@ -14,6 +16,16 @@ type ChatRequest struct {
 	Provider      *OpenRouterProviderRouting `json:"provider,omitempty"`
 	// PromptCacheKey (OpenAI param) also pins provider affinity in routing
 	PromptCacheKey string `json:"prompt_cache_key,omitempty"`
+
+	// Function calling. Kept as raw JSON so every upstream dialect of the
+	// tool schema survives the round trip byte for byte — we only route
+	// these, we never interpret them. Dropping them (which is what an
+	// absent field does, since binding discards unknown keys) leaves the
+	// model unaware it has tools at all: it answers in prose, or invents a
+	// plausible-looking call in the text.
+	Tools             json.RawMessage `json:"tools,omitempty"`
+	ToolChoice        json.RawMessage `json:"tool_choice,omitempty"`
+	ParallelToolCalls *bool           `json:"parallel_tool_calls,omitempty"`
 
 	// ExtraParams from the atomic model config, merged into the upstream
 	// request body just before sending (in the upstream API's format)
@@ -39,6 +51,27 @@ type ChatMessage struct {
 	// Reasoning models (DeepSeek thinking mode etc.) return their thoughts
 	// here; passed through so clients don't lose it
 	ReasoningContent string `json:"reasoning_content,omitempty"`
+
+	// Function calling, both directions: the assistant's calls come back
+	// here, and the client replays them plus the matching `role: "tool"`
+	// results on the next turn. A multi-turn tool conversation needs all
+	// three fields to survive.
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+}
+
+type ToolCall struct {
+	ID       string           `json:"id,omitempty"`
+	Type     string           `json:"type,omitempty"`
+	Index    *int             `json:"index,omitempty"`
+	Function ToolCallFunction `json:"function"`
+}
+
+type ToolCallFunction struct {
+	Name string `json:"name,omitempty"`
+	// Streamed in fragments, so it stays a string all the way through
+	Arguments string `json:"arguments,omitempty"`
 }
 
 type ContentPart struct {
