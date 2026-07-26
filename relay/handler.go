@@ -171,16 +171,22 @@ func ChatCompletions(c *gin.Context) {
 }
 
 // appInfo reads the calling application's name and URL from the request
-// headers. X-App-Name / X-App-URL are the native headers; Referer is the
-// URL fallback, a convention OpenRouter-style clients already follow.
+// headers. X-App-Name / X-App-URL are the native headers; the aliases cover
+// the OpenRouter convention (X-Title / HTTP-Referer) and bare app_name /
+// app_url, plus the standard Referer as the last URL fallback.
 func appInfo(c *gin.Context) (name, url string) {
-	name = c.GetHeader("X-App-Name")
+	for _, header := range []string{"X-App-Name", "X-Title", "app_name"} {
+		if name = strings.TrimSpace(c.GetHeader(header)); name != "" {
+			break
+		}
+	}
 	if name == "" {
 		name = "Unknown"
 	}
-	url = strings.TrimSpace(c.GetHeader("X-App-URL"))
-	if url == "" {
-		url = strings.TrimSpace(c.GetHeader("Referer"))
+	for _, header := range []string{"X-App-URL", "HTTP-Referer", "app_url", "Referer"} {
+		if url = strings.TrimSpace(c.GetHeader(header)); url != "" {
+			break
+		}
 	}
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		url = ""
