@@ -24,6 +24,8 @@ type anthropicRequest struct {
 	Stream      bool               `json:"stream,omitempty"`
 	Temperature *float64           `json:"temperature,omitempty"`
 	TopP        *float64           `json:"top_p,omitempty"`
+	Tools       []anthropicTool    `json:"tools,omitempty"`
+	ToolChoice  any                `json:"tool_choice,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -32,15 +34,12 @@ type anthropicMessage struct {
 }
 
 type anthropicResponse struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Role    string `json:"role"`
-	Content []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
-	Model      string `json:"model"`
-	StopReason string `json:"stop_reason"`
+	ID         string           `json:"id"`
+	Type       string           `json:"type"`
+	Role       string           `json:"role"`
+	Content    []anthropicBlock `json:"content"`
+	Model      string           `json:"model"`
+	StopReason string           `json:"stop_reason"`
 	Usage      struct {
 		InputTokens              int `json:"input_tokens"`
 		OutputTokens             int `json:"output_tokens"`
@@ -76,6 +75,10 @@ func (p *AnthropicProvider) convertRequest(req *ChatRequest) *anthropicRequest {
 		ar.MaxTokens = *req.MaxTokens
 	}
 
+	ar.Tools = toolsToAnthropic(req.Tools)
+	ar.ToolChoice = toolChoiceToAnthropic(req.ToolChoice)
+
+	var rest []ChatMessage
 	for _, msg := range req.Messages {
 		if msg.Role == "system" {
 			if text, ok := msg.Content.(string); ok {
@@ -83,6 +86,16 @@ func (p *AnthropicProvider) convertRequest(req *ChatRequest) *anthropicRequest {
 			}
 			continue
 		}
+		rest = append(rest, msg)
+	}
+
+	// Tool conversations need the block form; plain text keeps the simpler
+	// mapping it has always used.
+	if conversationUsesTools(req) {
+		ar.Messages = messagesToAnthropic(rest)
+		return ar
+	}
+	for _, msg := range rest {
 		ar.Messages = append(ar.Messages, anthropicMessage{
 			Role:    msg.Role,
 			Content: msg.Content,
@@ -134,9 +147,16 @@ func (p *AnthropicProvider) Send(provider *model.Provider, req *ChatRequest) (*C
 			content += c.Text
 		}
 	}
-	finishReason := "stop"
-	if ar2.StopReason == "max_tokens" {
-		finishReason = "length"
+	finishReason := finishReasonFromStopReason(ar2.StopReason)
+
+	message := &ChatMessage{Role: "assistant", Content: content}
+	if calls := toolCallsFromBlocks(ar2.Content); len(calls) > 0 {
+		message.ToolCalls = calls
+		if content == "" {
+			// OpenAI sends a null content alongside tool calls; an empty
+			// string trips clients that treat it as a real (blank) reply.
+			message.Content = nil
+		}
 	}
 
 	return &ChatResponse{
@@ -146,7 +166,7 @@ func (p *AnthropicProvider) Send(provider *model.Provider, req *ChatRequest) (*C
 		Model:   ar2.Model,
 		Choices: []Choice{{
 			Index:        0,
-			Message:      &ChatMessage{Role: "assistant", Content: content},
+			Message:      message,
 			FinishReason: &finishReason,
 		}},
 		Usage: anthropicUsageToOpenAI(ar2.Usage.InputTokens, ar2.Usage.OutputTokens,
@@ -192,6 +212,25 @@ func (p *AnthropicProvider) Stream(provider *model.Provider, req *ChatRequest, w
 
 	var inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens int
 
+	// Anthropic indexes every content block; OpenAI indexes tool calls only,
+	// so the two numbering schemes are kept apart here.
+	toolIndexByBlock := map[int]int{}
+	nextToolIndex := 0
+	stopReason := ""
+
+	emit := func(delta *ChatMessage, finishReason *string) {
+		chunk := ChatStreamChunk{
+			ID:      id,
+			Object:  "chat.completion.chunk",
+			Created: time.Now().Unix(),
+			Model:   req.Model,
+			Choices: []Choice{{Index: 0, Delta: delta, FinishReason: finishReason}},
+		}
+		chunkJSON, _ := json.Marshal(chunk)
+		fmt.Fprintf(writer, "data: %s\n\n", chunkJSON)
+		flusher()
+	}
+
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data: ") {
@@ -227,39 +266,53 @@ func (p *AnthropicProvider) Stream(provider *model.Provider, req *ChatRequest, w
 					outputTokens = int(v)
 				}
 			}
+			if delta, ok := event["delta"].(map[string]any); ok {
+				if v, ok := delta["stop_reason"].(string); ok && v != "" {
+					stopReason = v
+				}
+			}
+
+		case "content_block_start":
+			block, _ := event["content_block"].(map[string]any)
+			if t, _ := block["type"].(string); t != "tool_use" {
+				break
+			}
+			blockIndex := blockIndex(event["index"])
+			toolIndex := nextToolIndex
+			toolIndexByBlock[blockIndex] = toolIndex
+			nextToolIndex++
+			id, _ := block["id"].(string)
+			name, _ := block["name"].(string)
+			// The opening chunk names the call; its arguments stream in after.
+			emit(&ChatMessage{ToolCalls: []ToolCall{{
+				Index:    &toolIndex,
+				ID:       id,
+				Type:     "function",
+				Function: ToolCallFunction{Name: name, Arguments: ""},
+			}}}, nil)
 
 		case "content_block_delta":
 			delta, _ := event["delta"].(map[string]any)
-			text, _ := delta["text"].(string)
-			chunk := ChatStreamChunk{
-				ID:      id,
-				Object:  "chat.completion.chunk",
-				Created: time.Now().Unix(),
-				Model:   req.Model,
-				Choices: []Choice{{
-					Index: 0,
-					Delta: &ChatMessage{Role: "", Content: text},
-				}},
+			if partial, ok := delta["partial_json"].(string); ok {
+				toolIndex, known := toolIndexByBlock[blockIndex(event["index"])]
+				if !known {
+					break
+				}
+				emit(&ChatMessage{ToolCalls: []ToolCall{{
+					Index:    &toolIndex,
+					Function: ToolCallFunction{Arguments: partial},
+				}}}, nil)
+				break
 			}
-			chunkJSON, _ := json.Marshal(chunk)
-			fmt.Fprintf(writer, "data: %s\n\n", chunkJSON)
-			flusher()
+			text, _ := delta["text"].(string)
+			emit(&ChatMessage{Role: "", Content: text}, nil)
 
 		case "message_stop":
-			finishReason := "stop"
-			chunk := ChatStreamChunk{
-				ID:      id,
-				Object:  "chat.completion.chunk",
-				Created: time.Now().Unix(),
-				Model:   req.Model,
-				Choices: []Choice{{
-					Index:        0,
-					Delta:        &ChatMessage{},
-					FinishReason: &finishReason,
-				}},
+			finishReason := finishReasonFromStopReason(stopReason)
+			if nextToolIndex > 0 && stopReason == "" {
+				finishReason = "tool_calls"
 			}
-			chunkJSON, _ := json.Marshal(chunk)
-			fmt.Fprintf(writer, "data: %s\n\n", chunkJSON)
+			emit(&ChatMessage{}, &finishReason)
 			fmt.Fprintf(writer, "data: [DONE]\n\n")
 			flusher()
 
