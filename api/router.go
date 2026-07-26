@@ -61,6 +61,11 @@ func SetupRouter() *gin.Engine {
 		v1.POST("/images/generations", relay.ImagesGenerations)
 		v1.GET("/images/generations/:id", relay.GetImageGeneration)
 		v1.GET("/models", relay.ListModels)
+		// Anthropic SDKs append "/v1/messages" to their base URL, so a caller
+		// who points one at the OpenAI base (…/api/v1) lands here; serve it
+		// instead of forcing them onto the /api/anthropic base.
+		v1.POST("/v1/messages", relay.AnthropicMessages)
+		v1.POST("/messages", relay.AnthropicMessages)
 	}
 
 	// Anthropic Messages API surface: same keys, routing and billing,
