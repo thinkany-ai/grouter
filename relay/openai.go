@@ -99,6 +99,73 @@ func (p *OpenAIProvider) Stream(provider *model.Provider, req *ChatRequest, writ
 	return usage, scanner.Err()
 }
 
+// GenerateAudio calls the OpenAI-compatible synchronous speech endpoint.
+// The generic async audio surface stores these inline bytes as a task result;
+// /audio/speech returns them directly to the caller.
+func (p *OpenAIProvider) GenerateAudio(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	if req.Voice == "" {
+		return nil, fmt.Errorf("voice is required by the upstream speech API")
+	}
+	voice := any(req.Voice)
+	if req.VoicePayload != nil {
+		voice = req.VoicePayload
+	}
+	body := map[string]any{
+		"model": req.Model,
+		"input": req.Prompt,
+		"voice": voice,
+	}
+	if req.ResponseFormat != "" {
+		body["response_format"] = req.ResponseFormat
+	}
+	if req.Speed != nil {
+		body["speed"] = *req.Speed
+	}
+	if req.Instructions != "" {
+		body["instructions"] = req.Instructions
+	}
+	applyParamDefaults(body, req.ExtraParams)
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := apiEndpointURL(provider.DefaultBaseURL(), "/v1/audio/speech")
+	httpReq, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+provider.Key)
+
+	resp, err := storageHTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRehostAudioBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, newUpstreamError(resp.StatusCode, raw)
+	}
+	if len(raw) > maxRehostAudioBytes {
+		return nil, fmt.Errorf("upstream audio exceeds %d bytes", maxRehostAudioBytes)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("upstream returned no audio")
+	}
+	contentType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
+	if contentType == "" || contentType == "application/octet-stream" {
+		contentType = speechContentType(req.ResponseFormat)
+	}
+	return &MediaResult{
+		Inline: []InlineMedia{{Data: raw, ContentType: contentType}},
+		Count:  1,
+	}, nil
+}
+
 // extractStreamUsage parses the "usage" field out of an OpenAI-compatible
 // SSE "data: {...}" line, if present (only the final chunk carries it,
 // when stream_options.include_usage was requested).

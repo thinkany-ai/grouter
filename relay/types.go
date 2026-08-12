@@ -1,6 +1,11 @@
 package relay
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // OpenAI-compatible request/response types
 
@@ -14,6 +19,9 @@ type ChatRequest struct {
 	MaxTokens     *int                       `json:"max_tokens,omitempty"`
 	Stop          any                        `json:"stop,omitempty"`
 	Provider      *OpenRouterProviderRouting `json:"provider,omitempty"`
+	// Params carries provider-specific caller inputs. They override matching
+	// model defaults before pricing and forwarding.
+	Params map[string]any `json:"params,omitempty"`
 	// PromptCacheKey (OpenAI param) also pins provider affinity in routing
 	PromptCacheKey string `json:"prompt_cache_key,omitempty"`
 
@@ -27,8 +35,8 @@ type ChatRequest struct {
 	ToolChoice        json.RawMessage `json:"tool_choice,omitempty"`
 	ParallelToolCalls *bool           `json:"parallel_tool_calls,omitempty"`
 
-	// ExtraParams from the atomic model config, merged into the upstream
-	// request body just before sending (in the upstream API's format)
+	// ExtraParams are provider-native model defaults. Explicit request fields
+	// win when the provider body is built.
 	ExtraParams map[string]any `json:"-"`
 }
 
@@ -152,6 +160,9 @@ type ImageRequest struct {
 	Stream            *bool  `json:"stream,omitempty"`
 	PartialImages     *int   `json:"partial_images,omitempty"`
 	User              string `json:"user,omitempty"`
+	// Params carries provider-specific caller inputs. It is flattened into the
+	// provider body and overrides matching model defaults.
+	Params map[string]any `json:"params,omitempty"`
 
 	// Async is a gateway extension to the OpenAI Images API: when true the
 	// request returns a task envelope immediately and runs in the background
@@ -169,9 +180,10 @@ type ImageRequest struct {
 	ImageList []string `json:"-"`
 	EditModel string   `json:"-"`
 
-	// ExtraParams from the atomic model config, merged into the upstream
-	// request body just before sending
-	ExtraParams map[string]any `json:"-"`
+	// ExtraParams are provider-native model defaults. AdapterParams contains
+	// legacy/internal adapter directives retained for saved configurations.
+	ExtraParams   map[string]any `json:"-"`
+	AdapterParams map[string]any `json:"-"`
 }
 
 // ImageUsage is the token usage reported by gpt-image-* models
@@ -186,9 +198,321 @@ type ImageUsage struct {
 // gateway needs for billing. Raw is relayed to the client untouched so
 // upstream fields are never silently dropped.
 type ImageResult struct {
-	Raw        []byte
-	ImageCount int
-	Usage      *ImageUsage
+	Raw            []byte
+	ImageCount     int
+	Usage          *ImageUsage
+	Pricing        *resolvedPricing
+	SellingPricing *resolvedPricing
+	UpstreamModel  string // exact request-variant endpoint that served the request
+}
+
+// Seconds is the internal numeric representation of the public duration
+// field. The gateway accepts either a JSON string or number and renders it
+// back as a string when it appears in a request or task envelope.
+type Seconds float64
+
+func (s *Seconds) UnmarshalJSON(data []byte) error {
+	var number float64
+	if err := json.Unmarshal(data, &number); err == nil {
+		*s = Seconds(number)
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return fmt.Errorf("duration must be a number or a numeric string")
+	}
+	text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "s"))
+	if text == "" {
+		*s = 0
+		return nil
+	}
+	parsed, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return fmt.Errorf("duration must be a number or a numeric string")
+	}
+	*s = Seconds(parsed)
+	return nil
+}
+
+func (s Seconds) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }
+
+// String renders the duration the way video APIs expect it: whole seconds
+// without a trailing ".0".
+func (s Seconds) String() string {
+	return strconv.FormatFloat(float64(s), 'f', -1, 64)
+}
+
+// VideoReferences is a former nested reference-content surface retained for
+// compatibility. New callers use the top-level reference_*_urls fields.
+type VideoReferences struct {
+	Images any `json:"images,omitempty"`
+	Audio  any `json:"audio,omitempty"`
+	Videos any `json:"videos,omitempty"`
+}
+
+// VideoInputs is the former nested media input surface. New callers use the
+// top-level first_image_url/last_image_url/reference_*_urls fields; this type
+// remains so requests produced by older gateway clients keep working.
+type VideoInputs struct {
+	FirstFrame      any `json:"first_frame,omitempty"`
+	LastFrame       any `json:"last_frame,omitempty"`
+	ReferenceImages any `json:"reference_images,omitempty"`
+	ReferenceAudio  any `json:"reference_audio,omitempty"`
+	ReferenceVideos any `json:"reference_videos,omitempty"`
+}
+
+// VideoRequest mirrors OpenAI's POST /v1/videos parameters, plus the gateway
+// extensions shared with the images endpoint (async, reference content).
+// Optional fields are omitted when unset so upstreams never see parameters
+// the caller did not ask for.
+type VideoRequest struct {
+	Model  string `json:"model"`
+	Prompt string `json:"prompt"`
+	// Mode is an optional request discriminator available to variant rules.
+	// Common values are text-to-video, image-to-video, and reference-to-video;
+	// t2v/i2v/r2v are accepted aliases. Canonical inputs take precedence; mode
+	// is only needed by legacy clients that have no
+	// inspectable source field.
+	Mode string `json:"mode,omitempty"`
+	// Seconds is the normalized internal duration. The public JSON field is
+	// duration; UnmarshalJSON below still accepts seconds from older clients.
+	Seconds Seconds `json:"duration,omitempty"`
+	Size    string  `json:"size,omitempty"`
+	// AspectRatio is the provider-neutral ratio (for example 16:9). When both
+	// it and Size are present, the explicit ratio wins.
+	AspectRatio string `json:"aspect_ratio,omitempty"`
+	// Resolution is a gateway extension for providers whose quality tier is
+	// independent from aspect ratio (for example 768p versus 2K on fal).
+	Resolution    string `json:"resolution,omitempty"`
+	Quality       string `json:"quality,omitempty"`
+	GenerateAudio *bool  `json:"generate_audio,omitempty"`
+	N             *int   `json:"n,omitempty"`
+	Seed          *int   `json:"seed,omitempty"`
+	User          string `json:"user,omitempty"`
+	// Params carries provider-specific caller inputs such as generate_audio.
+	// Explicit caller values override atomic-model defaults.
+	Params map[string]any `json:"params,omitempty"`
+
+	// These five top-level fields are the canonical provider-neutral video
+	// inputs. URL fields accept an http(s) URL or base64 data URI; reference
+	// fields accept either one value or an array.
+	FirstImageURL      any `json:"first_image_url,omitempty"`
+	LastImageURL       any `json:"last_image_url,omitempty"`
+	ReferenceImageURLs any `json:"reference_image_urls,omitempty"`
+	ReferenceAudioURLs any `json:"reference_audio_urls,omitempty"`
+	ReferenceVideoURLs any `json:"reference_video_urls,omitempty"`
+
+	// InputReference is the former OpenAI-compatible image-to-video source.
+	// Upstream OpenAI takes
+	// an uploaded file; here it is an http(s) URL or a base64 data URI (a
+	// multipart upload is converted to one). Image is the same thing under the
+	// images endpoint's name, accepted so both endpoints feel alike.
+	InputReference any `json:"input_reference,omitempty"`
+	Image          any `json:"image,omitempty"`
+	// Inputs is the former nested media input object. InputReference/Image,
+	// Inputs, and References are retained as compatibility aliases.
+	Inputs *VideoInputs `json:"inputs,omitempty"`
+	// References is an older reference-content object.
+	References *VideoReferences `json:"references,omitempty"`
+
+	// Async selects the execution mode. Unset defaults to true — the request
+	// returns a queued video object immediately, as OpenAI's videos API does.
+	// Set it to false to block until the clip is ready.
+	Async *bool `json:"async,omitempty"`
+
+	// ImageList is InputReference/Image normalized by the handler; EditModel
+	// is the atomic model's image-to-video model id, set during routing.
+	ImageList          []string `json:"-"`
+	LastFrame          string   `json:"-"`
+	ReferenceImageList []string `json:"-"`
+	ReferenceAudioList []string `json:"-"`
+	ReferenceVideoList []string `json:"-"`
+	EditModel          string   `json:"-"`
+
+	// ExtraParams are provider-native model defaults. AdapterParams contains
+	// legacy/internal adapter directives retained for saved configurations.
+	ExtraParams   map[string]any `json:"-"`
+	AdapterParams map[string]any `json:"-"`
+}
+
+// UnmarshalJSON accepts the former seconds request key while making duration
+// canonical on every newly marshaled/stored request. When both are present,
+// duration wins.
+func (r *VideoRequest) UnmarshalJSON(data []byte) error {
+	type requestAlias VideoRequest
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	aux := struct {
+		*requestAlias
+		LegacySeconds *Seconds `json:"seconds,omitempty"`
+	}{requestAlias: (*requestAlias)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if _, hasDuration := fields["duration"]; !hasDuration && aux.LegacySeconds != nil {
+		r.Seconds = *aux.LegacySeconds
+	}
+	return nil
+}
+
+// IsAsync reports whether the request runs as a background task.
+func (r *VideoRequest) IsAsync() bool { return r.Async == nil || *r.Async }
+
+// BillingSeconds is the clip length one generation is priced on: what the
+// caller asked for, or the model's configured default_seconds when it asked
+// for nothing (video models then produce a fixed length of their own, and a
+// per-second price would otherwise have nothing to multiply).
+func (r *VideoRequest) BillingSeconds() float64 {
+	if r.Seconds > 0 {
+		return float64(r.Seconds)
+	}
+	if seconds, ok := numberParam(r.AdapterParams["default_seconds"]); ok && seconds > 0 {
+		return seconds
+	}
+	return 0
+}
+
+// VideoResult carries a finished generation: the response body in the
+// gateway's video shape ({"data":[{"url":…}]}) plus the fields needed for
+// billing.
+type VideoResult struct {
+	Raw            []byte
+	VideoCount     int
+	Seconds        float64 // total generated duration when the upstream reports it
+	Usage          *ImageUsage
+	Pricing        *resolvedPricing
+	SellingPricing *resolvedPricing
+	UpstreamModel  string // exact mode-specific endpoint that served the request
+}
+
+// MediaRequest is the request shape of the gateway's audio and music
+// generation endpoints. The two families differ only in which models serve
+// them and which prices they bill against, so they share one type. Optional
+// fields are omitted when unset so upstreams never see a parameter the caller
+// did not ask for.
+type MediaRequest struct {
+	Model  string `json:"model"`
+	Prompt string `json:"prompt"`
+	// Seconds is the normalized internal duration. The public JSON field is
+	// duration; UnmarshalJSON below still accepts seconds from older clients.
+	Seconds Seconds `json:"duration,omitempty"`
+	N       *int    `json:"n,omitempty"`
+	Seed    *int    `json:"seed,omitempty"`
+	User    string  `json:"user,omitempty"`
+	// Params carries provider-specific caller inputs. Explicit caller values
+	// override model defaults before the request is priced and forwarded.
+	Params map[string]any `json:"params,omitempty"`
+
+	// Voice names the speaker for speech models. Lyrics carries the words for
+	// music models that take them apart from the style prompt, and
+	// Instrumental asks such a model for a track without vocals.
+	Voice        string `json:"voice,omitempty"`
+	Lyrics       string `json:"lyrics,omitempty"`
+	Instrumental *bool  `json:"instrumental,omitempty"`
+	// Speed and Instructions are the OpenAI speech controls. They also pass
+	// through to providers whose TTS schema exposes the same fields.
+	Speed        *float64 `json:"speed,omitempty"`
+	Instructions string   `json:"instructions,omitempty"`
+	// VoicePayload preserves an OpenAI custom voice object for an
+	// OpenAI-compatible upstream; other adapters use the normalized Voice id.
+	VoicePayload any `json:"-"`
+
+	// ResponseFormat is the container the caller wants back ("mp3", "wav", …).
+	ResponseFormat string `json:"response_format,omitempty"`
+
+	// Audio is the reference track for continuation, cover and audio-to-audio
+	// models: an http(s) URL or a base64 data URI, or an array of either.
+	Audio any `json:"audio,omitempty"`
+
+	// Async selects the execution mode. Unset defaults to true — the request
+	// returns a queued object immediately, as the videos endpoint does. Set it
+	// to false to block until the file is ready.
+	Async *bool `json:"async,omitempty"`
+
+	// AudioList is Audio normalized by the handler; EditModel is the atomic
+	// model's audio-to-audio model id, set during routing.
+	AudioList []string `json:"-"`
+	EditModel string   `json:"-"`
+
+	// ExtraParams are provider-native model defaults. AdapterParams contains
+	// legacy/internal adapter directives retained for saved configurations.
+	ExtraParams   map[string]any `json:"-"`
+	AdapterParams map[string]any `json:"-"`
+}
+
+// UnmarshalJSON provides the same duration/legacy-seconds behavior as video
+// requests for the shared audio and music request shape.
+func (r *MediaRequest) UnmarshalJSON(data []byte) error {
+	type requestAlias MediaRequest
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	aux := struct {
+		*requestAlias
+		LegacySeconds *Seconds `json:"seconds,omitempty"`
+	}{requestAlias: (*requestAlias)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if _, hasDuration := fields["duration"]; !hasDuration && aux.LegacySeconds != nil {
+		r.Seconds = *aux.LegacySeconds
+	}
+	return nil
+}
+
+// IsAsync reports whether the request runs as a background task.
+func (r *MediaRequest) IsAsync() bool { return r.Async == nil || *r.Async }
+
+// BillingSeconds is the length one generation is priced on: what the caller
+// asked for, or the model's configured default_seconds when it asked for
+// nothing (audio and music models then produce a fixed length of their own,
+// and a per-second price would otherwise have nothing to multiply).
+func (r *MediaRequest) BillingSeconds() float64 {
+	if r.Seconds > 0 {
+		return float64(r.Seconds)
+	}
+	if seconds, ok := numberParam(r.AdapterParams["default_seconds"]); ok && seconds > 0 {
+		return seconds
+	}
+	return 0
+}
+
+// MediaResult carries a finished audio or music generation: the response body
+// in the gateway's media shape ({"data":[{"url":…}]}) plus the fields needed
+// for billing.
+type MediaResult struct {
+	Raw           []byte
+	Count         int
+	Seconds       float64 // total generated duration when the upstream reports it
+	Usage         *ImageUsage
+	UpstreamModel string // exact request-variant endpoint that served the request
+	// Credits is provider-reported billing usage. ElevenLabs returns it in the
+	// character-cost response header. CreditsEstimated is true only when the
+	// adapter had to fall back to locally counting the input text.
+	Credits          int
+	CreditsEstimated bool
+	Pricing          *resolvedPricing
+	SellingPricing   *resolvedPricing
+
+	// Inline carries generated audio the upstream answered with as bytes
+	// rather than a hosted URL — ElevenLabs replies this way on every
+	// endpoint. Raw is empty while it is set: the media pipeline uploads
+	// these to object storage and builds Raw from the resulting URLs, so a
+	// caller sees the same shape whichever way the upstream replied.
+	Inline []InlineMedia
+
+	// Stored marks a result whose files already live in the gateway's own
+	// object storage, so the rehosting pass has nothing left to do.
+	Stored bool
+}
+
+// InlineMedia is one generated file returned as bytes.
+type InlineMedia struct {
+	Data        []byte
+	ContentType string
 }
 
 // SSE chunk for streaming

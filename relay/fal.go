@@ -14,12 +14,12 @@ import (
 	"github.com/grouter/grouter/model"
 )
 
-// FalProvider relays image generation to fal.ai (https://fal.run/{model-id}).
-// fal is image/media only; chat requests are rejected so routing falls
-// through to the next provider.
+// FalProvider relays media generation to fal.ai (https://fal.run/{model-id}):
+// images, video, audio and music. fal is media only; chat requests are
+// rejected so routing falls through to the next provider.
 type FalProvider struct{}
 
-var errFalChatUnsupported = errors.New("fal.ai provider only supports image generation")
+var errFalChatUnsupported = errors.New("fal.ai provider only supports media generation")
 
 func (p *FalProvider) Send(provider *model.Provider, req *ChatRequest) (*ChatResponse, error) {
 	return nil, errFalChatUnsupported
@@ -54,11 +54,12 @@ type falImageResponse struct {
 }
 
 // falQueuePollInterval and falQueueTimeout bound the status polling loop for
-// fal's queue API. Image models finish in seconds to a few minutes; the
-// timeout is a safety net so a lost job never pins a goroutine forever.
+// fal's queue API. Video and audio models can take substantially longer than
+// images; the timeout is a safety net so a lost job never pins a goroutine
+// forever.
 const (
 	falQueuePollInterval = 1500 * time.Millisecond
-	falQueueTimeout      = 10 * time.Minute
+	falQueueTimeout      = 30 * time.Minute
 )
 
 // GenerateImage translates an OpenAI-format request to fal's schema and the
@@ -132,6 +133,288 @@ func falBuildImageRequest(req *ImageRequest) (upstreamModel string, body []byte,
 	return upstreamModel, mergeExtraParams(body, req.ExtraParams), nil
 }
 
+type falVideoRequest struct {
+	Prompt string `json:"prompt"`
+	// Duration is a number for most fal models but a string ("8s") for the
+	// Veo family, hence the untyped field. Only sent when the caller asked
+	// for a specific length.
+	Duration    any    `json:"duration,omitempty"`
+	AspectRatio string `json:"aspect_ratio,omitempty"`
+	Resolution  string `json:"resolution,omitempty"`
+	Seed        *int   `json:"seed,omitempty"`
+	// ImageURL is the source frame for image-to-video models; fal accepts
+	// both hosted URLs and base64 data URIs
+	ImageURL string `json:"image_url,omitempty"`
+}
+
+type falVideoResponse struct {
+	Video  *falFile  `json:"video"`
+	Videos []falFile `json:"videos"`
+}
+
+type falFile struct {
+	URL string `json:"url"`
+}
+
+// GenerateVideo translates an OpenAI-format video request to fal's schema and
+// the fal response back to the gateway's video shape. Only parameters the
+// caller actually set are forwarded (size becomes aspect_ratio, seconds
+// becomes duration); everything else a model supports — resolution, audio,
+// negative prompts — belongs in the atomic model's extra params, since fal
+// model schemas differ too much to guess at.
+func (p *FalProvider) GenerateVideo(provider *model.Provider, req *VideoRequest) (*VideoResult, error) {
+	upstreamModel, body, err := falBuildVideoRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	base := provider.DefaultBaseURL()
+	queueBase := falQueueBaseURL(base)
+	if queueBase == "" {
+		raw, err := falDo("POST", strings.TrimRight(base, "/")+"/"+strings.TrimLeft(upstreamModel, "/"), provider.Key, body)
+		if err != nil {
+			return nil, err
+		}
+		return falConvertVideoResponse(raw, req)
+	}
+
+	raw, err := falRunQueue(queueBase, provider.Key, upstreamModel, body)
+	if err != nil {
+		return nil, err
+	}
+	return falConvertVideoResponse(raw, req)
+}
+
+// SubmitVideoTask verifies the key/model by queueing a job without rendering
+// the clip, which would cost money and take minutes.
+func (p *FalProvider) SubmitVideoTask(provider *model.Provider, req *VideoRequest) error {
+	upstreamModel, body, err := falBuildVideoRequest(req)
+	if err != nil {
+		return err
+	}
+
+	base := provider.DefaultBaseURL()
+	queueBase := falQueueBaseURL(base)
+	if queueBase == "" {
+		_, err := falDo("POST", strings.TrimRight(base, "/")+"/"+strings.TrimLeft(upstreamModel, "/"), provider.Key, body)
+		return err
+	}
+	_, err = falSubmitQueue(queueBase, provider.Key, upstreamModel, body)
+	return err
+}
+
+// falBuildVideoRequest translates the request into fal's body and resolves
+// which fal model id serves it (the image-to-video model when a source frame
+// is present).
+func falBuildVideoRequest(req *VideoRequest) (upstreamModel string, body []byte, err error) {
+	upstreamModel = req.Model
+	falReq := falVideoRequest{
+		Prompt:      req.Prompt,
+		AspectRatio: videoAspectRatio(req),
+		Resolution:  req.Resolution,
+		Seed:        req.Seed,
+	}
+
+	var sourceField string
+	var sourceValue any
+	if len(req.ImageList) > 0 {
+		// fal splits text-to-video and image-to-video into separate model ids;
+		// a source frame needs the model's configured edit model. Failing here
+		// lets routing try the next provider.
+		if req.EditModel == "" {
+			return "", nil, fmt.Errorf("model %s has no image-to-video model configured", req.Model)
+		}
+		upstreamModel = req.EditModel
+		// Most fal video models take one first frame. A mode-specific
+		// image_field override can target reference endpoints and preserves a
+		// list when several source images were supplied.
+		sourceField = mediaParamField(req.AdapterParams, "image_field", "image_url")
+		sourceValue = req.ImageList[0]
+		if sourceField != "image_url" && len(req.ImageList) > 1 {
+			sourceValue = req.ImageList
+		}
+	}
+	if req.Seconds > 0 {
+		falReq.Duration = falDurationValue(upstreamModel, req.Seconds, req.AdapterParams)
+	}
+
+	body, err = json.Marshal(falReq)
+	if err != nil {
+		return "", nil, err
+	}
+	canonical := make(map[string]any)
+	if sourceField != "" {
+		canonical[sourceField] = sourceValue
+	}
+	applyVideoLastFrameParam(canonical, req, "end_image_url")
+	applyVideoReferenceParams(canonical, req, "reference_image_urls", "reference_audio_urls", "reference_video_urls")
+	applyCommonVideoParams(canonical, req)
+	body = mergeExtraParams(body, canonical)
+	return upstreamModel, mergeExtraParams(body, req.ExtraParams), nil
+}
+
+// falDurationValue renders the clip length the way a model's schema expects
+// it. The Veo family takes a suffixed string ("8s"), everything else a plain
+// number. The "duration_format" extra param ("seconds" | "string" | "number")
+// overrides the guess for models these heuristics don't know.
+func falDurationValue(model string, seconds Seconds, extraParams map[string]any) any {
+	format, _ := extraParams["duration_format"].(string)
+	if format == "" {
+		format = "number"
+		if strings.Contains(strings.ToLower(model), "veo") {
+			format = "seconds"
+		}
+	}
+	switch format {
+	case "seconds":
+		return seconds.String() + "s"
+	case "string":
+		return seconds.String()
+	default:
+		return float64(seconds)
+	}
+}
+
+// falConvertVideoResponse converts a fal video payload into the gateway's
+// video shape.
+func falConvertVideoResponse(raw []byte, req *VideoRequest) (*VideoResult, error) {
+	var falResp falVideoResponse
+	if err := json.Unmarshal(raw, &falResp); err != nil {
+		return nil, fmt.Errorf("invalid upstream response: %w", err)
+	}
+
+	urls := make([]string, 0, 1)
+	if falResp.Video != nil && falResp.Video.URL != "" {
+		urls = append(urls, falResp.Video.URL)
+	}
+	for _, video := range falResp.Videos {
+		if video.URL != "" {
+			urls = append(urls, video.URL)
+		}
+	}
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("upstream returned no videos: %s", string(raw))
+	}
+	return videoURLsToResult(urls, req.BillingSeconds())
+}
+
+// GenerateAudio and GenerateMusic run fal's audio and music models (ElevenLabs
+// TTS, stable-audio, minimax-music, …) through the same queue API as video.
+// The two families share one implementation: on fal they are ordinary models
+// whose only difference is which schema they happen to expose.
+func (p *FalProvider) GenerateAudio(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	return p.generateMedia(provider, req)
+}
+
+func (p *FalProvider) GenerateMusic(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	return p.generateMedia(provider, req)
+}
+
+// SubmitAudioTask and SubmitMusicTask verify the key/model by queueing a job
+// without generating the file, which costs money and takes time.
+func (p *FalProvider) SubmitAudioTask(provider *model.Provider, req *MediaRequest) error {
+	return p.submitMedia(provider, req)
+}
+
+func (p *FalProvider) SubmitMusicTask(provider *model.Provider, req *MediaRequest) error {
+	return p.submitMedia(provider, req)
+}
+
+func (p *FalProvider) generateMedia(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	upstreamModel, body, err := falBuildMediaRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	base := provider.DefaultBaseURL()
+	queueBase := falQueueBaseURL(base)
+
+	var raw []byte
+	if queueBase == "" {
+		raw, err = falDo("POST", strings.TrimRight(base, "/")+"/"+strings.TrimLeft(upstreamModel, "/"), provider.Key, body)
+	} else {
+		raw, err = falRunQueue(queueBase, provider.Key, upstreamModel, body)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	urls := mediaOutputURLs(raw, req.AdapterParams)
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("upstream returned no audio: %s", string(raw))
+	}
+	return mediaURLsToResult(urls, req.BillingSeconds())
+}
+
+func (p *FalProvider) submitMedia(provider *model.Provider, req *MediaRequest) error {
+	upstreamModel, body, err := falBuildMediaRequest(req)
+	if err != nil {
+		return err
+	}
+
+	base := provider.DefaultBaseURL()
+	queueBase := falQueueBaseURL(base)
+	if queueBase == "" {
+		_, err := falDo("POST", strings.TrimRight(base, "/")+"/"+strings.TrimLeft(upstreamModel, "/"), provider.Key, body)
+		return err
+	}
+	_, err = falSubmitQueue(queueBase, provider.Key, upstreamModel, body)
+	return err
+}
+
+// falBuildMediaRequest translates an audio or music request into fal's body.
+// The input is assembled as a map rather than a struct because fal audio
+// schemas share almost nothing: the prompt is "prompt" on music models and
+// "text" on TTS ones, so every field name here is overridable through the
+// atomic model's extra params.
+func falBuildMediaRequest(req *MediaRequest) (upstreamModel string, body []byte, err error) {
+	upstreamModel = req.Model
+	input := map[string]any{}
+
+	if req.Prompt != "" {
+		input[mediaParamField(req.AdapterParams, "prompt_field", "prompt")] = req.Prompt
+	}
+	if req.Lyrics != "" {
+		input["lyrics"] = req.Lyrics
+	}
+	if req.Voice != "" {
+		input["voice"] = req.Voice
+	}
+	if req.Speed != nil {
+		input["speed"] = *req.Speed
+	}
+	if req.Instructions != "" {
+		input["instructions"] = req.Instructions
+	}
+	if req.Instrumental != nil {
+		input["instrumental"] = *req.Instrumental
+	}
+	if req.ResponseFormat != "" {
+		input["output_format"] = req.ResponseFormat
+	}
+	if req.Seed != nil {
+		input["seed"] = *req.Seed
+	}
+	if len(req.AudioList) > 0 {
+		// Some families ship continuation and cover as a separate model id;
+		// a configured audio-to-audio model wins when set.
+		if req.EditModel != "" {
+			upstreamModel = req.EditModel
+		}
+		input[mediaParamField(req.AdapterParams, "audio_field", "reference_audio_url")] = req.AudioList[0]
+	}
+	if req.Seconds > 0 {
+		durationField := mediaParamField(req.AdapterParams, "duration_field", "duration")
+		input[durationField] = falDurationValue(upstreamModel, req.Seconds, req.AdapterParams)
+	}
+
+	body, err = json.Marshal(input)
+	if err != nil {
+		return "", nil, err
+	}
+	return upstreamModel, mergeExtraParams(body, req.ExtraParams), nil
+}
+
 // falQueueBaseURL maps fal's public endpoint to its queue endpoint. Custom
 // base URLs (proxies, tests) return "" and use the synchronous path.
 func falQueueBaseURL(base string) string {
@@ -178,9 +461,19 @@ func falSubmitQueue(queueBase, key, model string, body []byte) (*falQueueSubmitR
 	return &submitted, nil
 }
 
-// falGenerateViaQueue submits the job to queue.fal.run and polls its status
-// until completion, then fetches and converts the final response.
+// falGenerateViaQueue runs an image job through the queue API and converts
+// the final response.
 func falGenerateViaQueue(queueBase, key, model string, body []byte) (*ImageResult, error) {
+	raw, err := falRunQueue(queueBase, key, model, body)
+	if err != nil {
+		return nil, err
+	}
+	return falConvertResponse(raw)
+}
+
+// falRunQueue submits the job to queue.fal.run, polls its status until
+// completion and returns the raw final response.
+func falRunQueue(queueBase, key, model string, body []byte) ([]byte, error) {
 	submitted, err := falSubmitQueue(queueBase, key, model, body)
 	if err != nil {
 		return nil, err
@@ -205,11 +498,7 @@ func falGenerateViaQueue(queueBase, key, model string, body []byte) (*ImageResul
 		case "IN_QUEUE", "IN_PROGRESS":
 			continue
 		case "COMPLETED":
-			resultRaw, err := falDo("GET", submitted.ResponseURL, key, nil)
-			if err != nil {
-				return nil, err
-			}
-			return falConvertResponse(resultRaw)
+			return falDo("GET", submitted.ResponseURL, key, nil)
 		default:
 			return nil, fmt.Errorf("fal queue request %s ended with status %s: %s", submitted.RequestID, status.Status, string(statusRaw))
 		}

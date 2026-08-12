@@ -87,19 +87,18 @@ func (p *KieProvider) submitTask(provider *model.Provider, req *ImageRequest) (b
 		if req.EditModel != "" {
 			upstreamModel = req.EditModel
 		}
-		input[kieImageField(upstreamModel, req.ExtraParams)] = req.ImageList
+		input[kieImageField(upstreamModel, req.AdapterParams)] = req.ImageList
 	}
 	if ratio := aspectRatioFromSize(req.Size); ratio != "" {
 		input["aspect_ratio"] = ratio
 	}
-	// Extra params (e.g. resolution) target kie's input object; image_field
-	// is adapter configuration, never forwarded
-	for key, value := range req.ExtraParams {
-		if key == "image_field" {
-			continue
-		}
-		input[key] = value
-	}
+	return p.createTask(provider, upstreamModel, input, req.ExtraParams)
+}
+
+// createTask posts one job to kie's unified jobs API, after merging the
+// atomic model's extra params (e.g. resolution) into the model input.
+func (p *KieProvider) createTask(provider *model.Provider, upstreamModel string, input map[string]any, extraParams map[string]any) (base, taskID string, err error) {
+	applyParamDefaults(input, extraParams)
 
 	body, err := json.Marshal(kieCreateTaskRequest{Model: upstreamModel, Input: input})
 	if err != nil {
@@ -136,7 +135,158 @@ func (p *KieProvider) GenerateImage(provider *model.Provider, req *ImageRequest)
 	if err != nil {
 		return nil, err
 	}
+	urls, err := p.awaitTask(provider, base, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return imageURLsToOpenAIResult(urls)
+}
 
+// GenerateVideo runs a video model through the same jobs API. kie returns the
+// finished clips as resultUrls, exactly as it does for images.
+func (p *KieProvider) GenerateVideo(provider *model.Provider, req *VideoRequest) (*VideoResult, error) {
+	base, taskID, err := p.submitVideoTask(provider, req)
+	if err != nil {
+		return nil, err
+	}
+	urls, err := p.awaitTask(provider, base, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return videoURLsToResult(urls, req.BillingSeconds())
+}
+
+// SubmitVideoTask verifies the key/model by creating a task without polling.
+func (p *KieProvider) SubmitVideoTask(provider *model.Provider, req *VideoRequest) error {
+	_, _, err := p.submitVideoTask(provider, req)
+	return err
+}
+
+// submitVideoTask creates a kie video job. Only parameters the caller set are
+// forwarded (size becomes aspect_ratio, seconds becomes duration); anything
+// else a model accepts belongs in the atomic model's extra params.
+func (p *KieProvider) submitVideoTask(provider *model.Provider, req *VideoRequest) (base, taskID string, err error) {
+	upstreamModel := req.Model
+	input := map[string]any{"prompt": req.Prompt}
+	if len(req.ImageList) > 0 {
+		// kie splits text-to-video and image-to-video for some families; a
+		// configured image-to-video model takes over when it is set.
+		if req.EditModel != "" {
+			upstreamModel = req.EditModel
+		}
+		input[kieImageField(upstreamModel, req.AdapterParams)] = req.ImageList
+	}
+	if ratio := videoAspectRatio(req); ratio != "" {
+		input["aspect_ratio"] = ratio
+	}
+	if req.Resolution != "" {
+		input["resolution"] = req.Resolution
+	}
+	if req.Seconds > 0 {
+		input[kieDurationField(req.AdapterParams)] = float64(req.Seconds)
+	}
+	if req.Seed != nil {
+		input["seed"] = *req.Seed
+	}
+	applyVideoLastFrameParam(input, req, "end_image_url")
+	applyVideoReferenceParams(input, req, "reference_image_urls", "reference_audio_urls", "reference_video_urls")
+	applyCommonVideoParams(input, req)
+	return p.createTask(provider, upstreamModel, input, req.ExtraParams)
+}
+
+// GenerateMusic runs kie's music models (Suno) through the same jobs API.
+// GenerateAudio serves kie's speech and sound-effect models identically —
+// kie's job envelope is the same whatever the model produces.
+func (p *KieProvider) GenerateMusic(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	return p.generateMedia(provider, req)
+}
+
+func (p *KieProvider) GenerateAudio(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	return p.generateMedia(provider, req)
+}
+
+// SubmitMusicTask and SubmitAudioTask verify the key/model by creating a task
+// without polling for the finished file.
+func (p *KieProvider) SubmitMusicTask(provider *model.Provider, req *MediaRequest) error {
+	_, _, err := p.submitMediaTask(provider, req)
+	return err
+}
+
+func (p *KieProvider) SubmitAudioTask(provider *model.Provider, req *MediaRequest) error {
+	_, _, err := p.submitMediaTask(provider, req)
+	return err
+}
+
+func (p *KieProvider) generateMedia(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	base, taskID, err := p.submitMediaTask(provider, req)
+	if err != nil {
+		return nil, err
+	}
+	urls, err := p.awaitTask(provider, base, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return mediaURLsToResult(urls, req.BillingSeconds())
+}
+
+// submitMediaTask creates a kie audio or music job.
+func (p *KieProvider) submitMediaTask(provider *model.Provider, req *MediaRequest) (base, taskID string, err error) {
+	upstreamModel, input := kieMediaInput(req)
+	return p.createTask(provider, upstreamModel, input, req.ExtraParams)
+}
+
+// kieMediaInput builds the job input for an audio or music request. Suno
+// takes its words under "lyrics" and its style under "prompt", which is
+// exactly how the gateway's request splits them; anything else a model
+// accepts (title, style tags, model version) belongs in the atomic model's
+// extra params.
+func kieMediaInput(req *MediaRequest) (upstreamModel string, input map[string]any) {
+	upstreamModel = req.Model
+	input = map[string]any{}
+	if req.Prompt != "" {
+		input[mediaParamField(req.AdapterParams, "prompt_field", "prompt")] = req.Prompt
+	}
+	if req.Lyrics != "" {
+		input["lyrics"] = req.Lyrics
+	}
+	if req.Voice != "" {
+		input["voice"] = req.Voice
+	}
+	if req.Speed != nil {
+		input["speed"] = *req.Speed
+	}
+	if req.Instructions != "" {
+		input["instructions"] = req.Instructions
+	}
+	if req.Instrumental != nil {
+		input["instrumental"] = *req.Instrumental
+	}
+	if req.Seconds > 0 {
+		input[kieDurationField(req.AdapterParams)] = float64(req.Seconds)
+	}
+	if len(req.AudioList) > 0 {
+		// kie splits continuation and cover into their own model ids for some
+		// families; a configured audio-to-audio model takes over when set.
+		if req.EditModel != "" {
+			upstreamModel = req.EditModel
+		}
+		input[mediaParamField(req.AdapterParams, "audio_field", "audio_url")] = req.AudioList[0]
+	}
+	return upstreamModel, input
+}
+
+// kieDurationField returns the input field a video model expects the clip
+// length under. "duration" covers the market models; the "duration_field"
+// extra param renames it for the rest.
+func kieDurationField(extraParams map[string]any) string {
+	if override, ok := extraParams["duration_field"].(string); ok && override != "" {
+		return override
+	}
+	return "duration"
+}
+
+// awaitTask polls a kie job to completion and returns its result URLs.
+func (p *KieProvider) awaitTask(provider *model.Provider, base, taskID string) ([]string, error) {
 	pollURL := base + "/api/v1/jobs/recordInfo?taskId=" + url.QueryEscape(taskID)
 	deadline := time.Now().Add(taskPollTimeout)
 	for {
@@ -164,12 +314,22 @@ func (p *KieProvider) GenerateImage(provider *model.Provider, req *ImageRequest)
 		switch record.State {
 		case "success":
 			var result struct {
-				ResultURLs []string `json:"resultUrls"`
+				ResultURLs json.RawMessage `json:"resultUrls"`
 			}
-			if err := json.Unmarshal([]byte(record.ResultJSON), &result); err != nil || len(result.ResultURLs) == 0 {
-				return nil, fmt.Errorf("task succeeded but returned no images: %s", record.ResultJSON)
+			urls := []string{}
+			if json.Unmarshal([]byte(record.ResultJSON), &result) == nil {
+				urls = collectMediaURLs(result.ResultURLs)
 			}
-			return imageURLsToOpenAIResult(result.ResultURLs)
+			if len(urls) == 0 {
+				// Music and speech models answer with their own payload rather
+				// than kie's flat resultUrls (Suno nests the track under
+				// data[].audio_url), so fall back to searching the record.
+				urls = mediaOutputURLs(json.RawMessage(record.ResultJSON), nil)
+			}
+			if len(urls) == 0 {
+				return nil, fmt.Errorf("task succeeded but returned no files: %s", record.ResultJSON)
+			}
+			return urls, nil
 		case "fail":
 			return nil, fmt.Errorf("kie task %s failed (%s): %s", taskID, record.FailCode, record.FailMsg)
 		default:

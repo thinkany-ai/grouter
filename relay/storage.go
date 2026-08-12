@@ -24,14 +24,44 @@ import (
 // images can be large, so the timeout is generous.
 var storageHTTPClient = &http.Client{Timeout: 90 * time.Second}
 
-const maxRehostImageBytes = 64 << 20 // 64 MiB per image
+// Per-object download caps. Clips are much larger than stills, and the whole
+// object is held in memory to sign the upload, so the video cap stays modest.
+// Audio and music sit in between: a long track is far bigger than a still but
+// nowhere near a rendered clip.
+const (
+	maxRehostImageBytes = 64 << 20  // 64 MiB per image
+	maxRehostVideoBytes = 256 << 20 // 256 MiB per clip
+	maxRehostAudioBytes = 128 << 20 // 128 MiB per audio or music file
+)
 
-// maybeRehostImages downloads the images referenced by data[].url in an
-// OpenAI-format image response and re-uploads them to the configured object
-// storage, rewriting each url to the public storage address. Any failure —
-// no storage configured, download or upload error — leaves the affected url
-// (or the whole body) unchanged so the caller still gets a usable response.
+// maybeRehostImages rehosts an OpenAI-format image response.
 func maybeRehostImages(raw []byte, requestID string) []byte {
+	return maybeRehostMedia(raw, requestID, model.ModelTypeImage)
+}
+
+// maybeRehostVideos rehosts a generated-video response.
+func maybeRehostVideos(raw []byte, requestID string) []byte {
+	return maybeRehostMedia(raw, requestID, model.ModelTypeVideo)
+}
+
+// rehostLimit is the per-object download cap for a media type.
+func rehostLimit(mediaType string) int {
+	switch mediaType {
+	case model.ModelTypeVideo:
+		return maxRehostVideoBytes
+	case model.ModelTypeAudio, model.ModelTypeMusic:
+		return maxRehostAudioBytes
+	default:
+		return maxRehostImageBytes
+	}
+}
+
+// maybeRehostMedia downloads the files referenced by data[].url in a
+// generation response and re-uploads them to the configured object storage,
+// rewriting each url to the public storage address. Any failure — no storage
+// configured, download or upload error — leaves the affected url (or the
+// whole body) unchanged so the caller still gets a usable response.
+func maybeRehostMedia(raw []byte, requestID, mediaType string) []byte {
 	cfg, err := model.GetStorageConfig()
 	if err != nil {
 		log.Printf("storage: failed to load config: %v", err)
@@ -65,9 +95,9 @@ func maybeRehostImages(raw []byte, requestID string) []byte {
 		wg.Add(1)
 		go func(i int, entry map[string]any, srcURL string) {
 			defer wg.Done()
-			publicURL, err := rehostOne(cfg, srcURL, requestID, i)
+			publicURL, err := rehostOne(cfg, srcURL, requestID, i, mediaType)
 			if err != nil {
-				log.Printf("storage: rehost image %d failed, keeping upstream url: %v", i, err)
+				log.Printf("storage: rehost %s %d failed, keeping upstream url: %v", mediaType, i, err)
 				return
 			}
 			mu.Lock()
@@ -88,9 +118,11 @@ func maybeRehostImages(raw []byte, requestID string) []byte {
 	return out
 }
 
-// rehostOne downloads one upstream image and uploads it to storage, returning
+// rehostOne downloads one upstream file and uploads it to storage, returning
 // the public URL it is now served from.
-func rehostOne(cfg *model.StorageConfig, srcURL, requestID string, index int) (string, error) {
+func rehostOne(cfg *model.StorageConfig, srcURL, requestID string, index int, mediaType string) (string, error) {
+	limit := rehostLimit(mediaType)
+
 	resp, err := storageHTTPClient.Get(srcURL)
 	if err != nil {
 		return "", fmt.Errorf("download: %w", err)
@@ -99,20 +131,20 @@ func rehostOne(cfg *model.StorageConfig, srcURL, requestID string, index int) (s
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download: status %d", resp.StatusCode)
 	}
-	img, err := io.ReadAll(io.LimitReader(resp.Body, maxRehostImageBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return "", fmt.Errorf("download: %w", err)
 	}
-	if len(img) > maxRehostImageBytes {
-		return "", fmt.Errorf("download: image exceeds %d bytes", maxRehostImageBytes)
+	if len(body) > limit {
+		return "", fmt.Errorf("download: %s exceeds %d bytes", mediaType, limit)
 	}
 
 	contentType := resp.Header.Get("Content-Type")
-	key := storageObjectKey(cfg.PathPrefix, requestID, index, imageExtension(contentType, srcURL))
+	key := storageObjectKey(cfg.PathPrefix, requestID, index, mediaExtension(contentType, srcURL, mediaType))
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	if err := StorageUpload(cfg, key, img, contentType); err != nil {
+	if err := StorageUpload(cfg, key, body, contentType); err != nil {
 		return "", err
 	}
 	return cfg.PublicBaseURL + "/" + key, nil
@@ -129,9 +161,10 @@ func storageObjectKey(prefix, requestID string, index int, ext string) string {
 	return key
 }
 
-// imageExtension picks a file extension from the response content type,
-// falling back to the source URL's path and finally ".png".
-func imageExtension(contentType, srcURL string) string {
+// mediaExtension picks a file extension from the response content type,
+// falling back to the source URL's path and finally to the media type's
+// default (".png" for images, ".mp4" for video, ".mp3" for audio and music).
+func mediaExtension(contentType, srcURL, mediaType string) string {
 	if mt, _, err := mime.ParseMediaType(contentType); err == nil {
 		switch mt {
 		case "image/png":
@@ -144,12 +177,38 @@ func imageExtension(contentType, srcURL string) string {
 			return ".gif"
 		case "image/avif":
 			return ".avif"
+		case "video/mp4":
+			return ".mp4"
+		case "video/webm":
+			return ".webm"
+		case "video/quicktime":
+			return ".mov"
+		case "audio/mpeg", "audio/mp3":
+			return ".mp3"
+		case "audio/wav", "audio/x-wav", "audio/wave":
+			return ".wav"
+		case "audio/ogg", "audio/vorbis":
+			return ".ogg"
+		case "audio/opus":
+			return ".opus"
+		case "audio/flac", "audio/x-flac":
+			return ".flac"
+		case "audio/mp4", "audio/x-m4a", "audio/m4a":
+			return ".m4a"
+		case "audio/aac":
+			return ".aac"
 		}
 	}
 	if u, err := url.Parse(srcURL); err == nil {
 		if ext := strings.ToLower(path.Ext(u.Path)); ext != "" && len(ext) <= 5 {
 			return ext
 		}
+	}
+	switch mediaType {
+	case model.ModelTypeVideo:
+		return ".mp4"
+	case model.ModelTypeAudio, model.ModelTypeMusic:
+		return ".mp3"
 	}
 	return ".png"
 }

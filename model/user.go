@@ -18,16 +18,18 @@ const sessionDuration = 30 * 24 * time.Hour
 var ErrInvalidCredentials = errors.New("invalid username or password")
 
 type User struct {
-	ID           int       `json:"id" gorm:"primaryKey;autoIncrement"`
-	Name         string    `json:"name" gorm:"size:128;not null"`
-	Username     string    `json:"username" gorm:"size:64;uniqueIndex;not null"`
-	PasswordHash string    `json:"-" gorm:"size:128;not null"`
-	TokenHash    string    `json:"-" gorm:"size:64;uniqueIndex;not null"` // legacy user-token identity
-	TokenPreview string    `json:"-" gorm:"size:32;not null"`
-	Status       int       `json:"status" gorm:"not null;default:1"`
-	IsAdmin      bool      `json:"is_admin" gorm:"index;not null;default:false"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           int        `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name         string     `json:"name" gorm:"size:128;not null"`
+	Username     string     `json:"username" gorm:"size:64;uniqueIndex;not null"`
+	PasswordHash string     `json:"-" gorm:"size:128;not null"`
+	TokenHash    string     `json:"-" gorm:"size:64;uniqueIndex;not null"` // legacy user-token identity
+	TokenPreview string     `json:"-" gorm:"size:32;not null"`
+	Status       int        `json:"status" gorm:"not null;default:1"`
+	IsAdmin      bool       `json:"is_admin" gorm:"index;not null;default:false"`
+	UserGroupID  *int       `json:"user_group_id" gorm:"index"`
+	UserGroup    *UserGroup `json:"user_group,omitempty" gorm:"constraint:OnUpdate:CASCADE,OnDelete:SET NULL;"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 
 	WalletBalanceMicroUSD int64 `json:"wallet_balance_micro_usd" gorm:"->;-:migration"`
 }
@@ -136,12 +138,22 @@ func EnsureAdminUser() (*User, error) {
 	return &user, nil
 }
 
-func CreateUser(username, password string) (*User, error) {
+func CreateUser(username, password string, userGroupID *int) (*User, error) {
 	user, err := buildUser(username, password, false)
 	if err != nil {
 		return nil, err
 	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if userGroupID != nil {
+			var count int64
+			if err := tx.Model(&UserGroup{}).Where("id = ?", *userGroupID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				return gorm.ErrRecordNotFound
+			}
+			user.UserGroupID = userGroupID
+		}
 		if err := tx.Create(user).Error; err != nil {
 			return err
 		}
@@ -154,16 +166,16 @@ func CreateUser(username, password string) (*User, error) {
 func ListUsers() ([]User, error) {
 	var users []User
 	err := DB.Model(&User{}).
-		Select("users.*, COALESCE(wallets.balance_micro_usd, 0) AS wallet_balance_micro_usd").
-		Joins("LEFT JOIN wallets ON wallets.user_id = users.id").
+		Select("users.*, COALESCE((SELECT balance_micro_usd FROM wallets WHERE wallets.user_id = users.id LIMIT 1), 0) AS wallet_balance_micro_usd").
+		Preload("UserGroup").
 		Order("users.is_admin DESC, users.id ASC").
-		Scan(&users).Error
+		Find(&users).Error
 	return users, err
 }
 
 func GetUserByID(id int) (*User, error) {
 	var user User
-	if err := DB.First(&user, id).Error; err != nil {
+	if err := DB.Preload("UserGroup").First(&user, id).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -171,7 +183,7 @@ func GetUserByID(id int) (*User, error) {
 
 func AuthenticateUser(username, password string) (*User, error) {
 	var user User
-	if err := DB.Where("username = ? AND status = 1", normalizeUsername(username)).First(&user).Error; err != nil {
+	if err := DB.Preload("UserGroup").Where("username = ? AND status = 1", normalizeUsername(username)).First(&user).Error; err != nil {
 		return nil, ErrInvalidCredentials
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
@@ -212,10 +224,27 @@ func AuthenticateSession(token string) (*User, error) {
 		return nil, err
 	}
 	var user User
-	if err := DB.Where("id = ? AND status = 1", session.UserID).First(&user).Error; err != nil {
+	if err := DB.Preload("UserGroup").Where("id = ? AND status = 1", session.UserID).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
+}
+
+func UpdateUserGroup(userID int, userGroupID *int) error {
+	var user User
+	if err := DB.First(&user, userID).Error; err != nil {
+		return err
+	}
+	if userGroupID != nil {
+		var count int64
+		if err := DB.Model(&UserGroup{}).Where("id = ?", *userGroupID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return gorm.ErrRecordNotFound
+		}
+	}
+	return DB.Model(&user).Update("user_group_id", userGroupID).Error
 }
 
 func DeleteUserSession(token string) error {

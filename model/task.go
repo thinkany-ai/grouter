@@ -60,6 +60,22 @@ func GetGenerationTask(id string) (*GenerationTask, error) {
 	return &task, nil
 }
 
+// ListGenerationTasks returns a user's tasks of one call type, newest first.
+// It backs the list endpoint of the videos API.
+func ListGenerationTasks(userID int, callType string, limit int) ([]GenerationTask, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	var tasks []GenerationTask
+	err := DB.Where("user_id = ? AND call_type = ?", userID, callType).
+		Order("created_at DESC, id DESC").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
+func DeleteGenerationTask(id string) error {
+	return DB.Delete(&GenerationTask{}, "id = ?", id).Error
+}
+
 func MarkGenerationTaskInProgress(id string) error {
 	return DB.Model(&GenerationTask{}).Where("id = ?", id).Update("status", TaskStatusInProgress).Error
 }

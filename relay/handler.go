@@ -5,6 +5,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log"
 	"math/rand"
 	"net/http"
@@ -44,6 +45,10 @@ func ChatCompletions(c *gin.Context) {
 		})
 		return
 	}
+	if !modelAllowed(c, req.Model) {
+		rejectModelAccess(c, req.Model)
+		return
+	}
 
 	// Resolve the public model to its route; members carry priority/weight,
 	// the route carries selling prices, atomic models carry cost prices.
@@ -55,6 +60,13 @@ func ChatCompletions(c *gin.Context) {
 				"type":    "invalid_request_error",
 			},
 		})
+		return
+	}
+	if err := preflightChatRequest(&req, route); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": map[string]string{
+			"message": err.Error(),
+			"type":    "invalid_request_error",
+		}})
 		return
 	}
 
@@ -76,10 +88,26 @@ func ChatCompletions(c *gin.Context) {
 			member := memberByProvider[p.ID]
 			atomic := member.ProviderModel
 
-			upstreamModel := atomic.UpstreamModel
+			baseConfig := parseExtraParams(atomic.ExtraParams)
+			probeReq := req
+			probeReq.ExtraParams = mergeRequestParams(baseConfig, req.Params)
+			probeReq.Params = nil
+			variant, variantErr := resolveModelRule(&atomic, chatPricingContext(&probeReq), atomic.UpstreamModel, baseConfig)
+			if variantErr != nil {
+				lastErr = variantErr
+				continue
+			}
+			upstreamModel := variant.UpstreamModel
 			relayReq := req
 			relayReq.Model = upstreamModel
-			relayReq.ExtraParams = parseExtraParams(atomic.ExtraParams)
+			relayReq.ExtraParams = mergeRequestParams(variant.ConfiguredParams, req.Params)
+			relayReq.Params = nil
+			pricing := variant.Pricing
+			sellingPricing, sellingErr := resolveRoutePricing(route, chatPricingContext(&relayReq))
+			if sellingErr != nil {
+				lastErr = sellingErr
+				continue
+			}
 
 			log.Printf("relay: model=%s -> %s provider=%d(%s) api_type=%s priority=%d",
 				req.Model, upstreamModel, p.ID, p.Name, p.APIType, p.Priority)
@@ -115,7 +143,7 @@ func ChatCompletions(c *gin.Context) {
 					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 					requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
 					stream: true, usage: usage, finishReason: cw.finishReason,
-					start: start, atomic: &atomic, route: route,
+					start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
 				})
 				return
 			}
@@ -137,8 +165,8 @@ func ChatCompletions(c *gin.Context) {
 				req: req, upstreamModel: upstreamModel, provider: &p,
 				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 				requestID: requestID,
-				stream: false, usage: resp.Usage, finishReason: finishReason,
-				start: start, atomic: &atomic, route: route,
+				stream:    false, usage: resp.Usage, finishReason: finishReason,
+				start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
 			})
 			return
 		}
@@ -214,21 +242,23 @@ func ensureRequestID(c *gin.Context) string {
 
 // callLogParams bundles everything needed to persist a successful call's CallLog
 type callLogParams struct {
-	req           ChatRequest
-	upstreamModel string
-	provider      *model.Provider
-	apiKeyID      any
-	apiKeyName    any
-	appName       string
-	appURL        string
-	requestID     string
-	stream        bool
-	usage         *Usage
-	finishReason  string
-	start         time.Time
-	firstTokenMs  int64                // time to first streamed byte; 0 for non-streaming
-	atomic        *model.ProviderModel // cost prices
-	route         *model.ModelRoute    // selling prices
+	req            ChatRequest
+	upstreamModel  string
+	provider       *model.Provider
+	apiKeyID       any
+	apiKeyName     any
+	appName        string
+	appURL         string
+	requestID      string
+	stream         bool
+	usage          *Usage
+	finishReason   string
+	start          time.Time
+	firstTokenMs   int64                // time to first streamed byte; 0 for non-streaming
+	atomic         *model.ProviderModel // cost prices
+	route          *model.ModelRoute    // selling prices
+	pricing        *resolvedPricing     // matched unified cost rule, nil for legacy flat prices
+	sellingPricing *resolvedPricing     // matched route selling rule, nil for legacy route prices
 }
 
 // logCall persists a CallLog entry in the background so DB latency never
@@ -252,22 +282,37 @@ func logCall(p callLogParams) {
 		FinishReason:  p.finishReason,
 		DurationMs:    elapsed.Milliseconds(),
 		Status:        "success",
+		MarkupBPS:     int(routeMarkupBPS(p.route)),
+		CallType:      model.ModelTypeChat,
 	}
+	usage := model.PricingUsage{Requests: 1, Outputs: 1, InputCharacters: pricingCharacters(p.req.Messages)}
 	if p.usage != nil {
 		entry.PromptTokens = p.usage.PromptTokens
 		entry.CachedTokens = p.usage.CachedPromptTokens()
 		entry.CompletionTokens = p.usage.CompletionTokens
 		entry.TotalTokens = p.usage.TotalTokens
+		usage.InputTokens = entry.PromptTokens
+		usage.CachedTokens = entry.CachedTokens
+		usage.OutputTokens = entry.CompletionTokens
 		// Cost comes from the atomic model's prices, charged from the route's
 		// selling prices — margin is charged minus cost.
-		if p.atomic != nil {
+		if p.atomic != nil && p.pricing == nil {
 			entry.InputPriceMicroUSDPerM = p.atomic.InputPriceMicroUSDPerM
 			entry.CachedInputPriceMicroUSDPerM = p.atomic.CachedInputPriceMicroUSDPerM
 			entry.OutputPriceMicroUSDPerM = p.atomic.OutputPriceMicroUSDPerM
 			entry.CostMicroUSD = tokenAmountMicroUSD(entry.PromptTokens, entry.CachedTokens, entry.CompletionTokens,
 				p.atomic.InputPriceMicroUSDPerM, p.atomic.CachedInputPriceMicroUSDPerM, p.atomic.OutputPriceMicroUSDPerM)
 		}
-		if p.route != nil {
+	}
+	if p.pricing != nil {
+		p.pricing.apply(entry, usage, model.ModelTypeChat)
+	}
+	if p.route != nil {
+		if p.sellingPricing != nil {
+			p.sellingPricing.applySelling(entry, usage)
+		} else if chatRouteUsesModelPrices(p.route) {
+			entry.ChargedMicroUSD = markupAmountMicroUSD(entry.CostMicroUSD, p.route)
+		} else if p.usage != nil {
 			in, cached, out := chatSellingPrices(p.route, p.atomic)
 			entry.ChargedMicroUSD = tokenAmountMicroUSD(entry.PromptTokens, entry.CachedTokens, entry.CompletionTokens, in, cached, out)
 		}
@@ -277,6 +322,37 @@ func logCall(p callLogParams) {
 	}
 
 	go model.CreateCallLog(entry)
+}
+
+// preflightChatRequest proves that at least one route member can resolve both
+// its provider-cost variant and the route's caller-facing selling price before
+// any provider request is sent.
+func preflightChatRequest(req *ChatRequest, route *model.ModelRoute) error {
+	var lastErr error
+	for i := range route.Members {
+		atomic := &route.Members[i].ProviderModel
+		baseConfig := parseExtraParams(atomic.ExtraParams)
+		probeReq := *req
+		probeReq.ExtraParams = mergeRequestParams(baseConfig, req.Params)
+		probeReq.Params = nil
+		variant, err := resolveModelRule(atomic, chatPricingContext(&probeReq), atomic.UpstreamModel, baseConfig)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		relayReq := *req
+		relayReq.Model = variant.UpstreamModel
+		relayReq.ExtraParams = mergeRequestParams(variant.ConfiguredParams, req.Params)
+		relayReq.Params = nil
+		if _, err = resolveRoutePricing(route, chatPricingContext(&relayReq)); err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no route member can price this request")
+	}
+	return lastErr
 }
 
 func toInt(v any) int {
@@ -340,6 +416,30 @@ func chatSellingPrices(route *model.ModelRoute, atomic *model.ProviderModel) (in
 	return
 }
 
+func chatRouteUsesModelPrices(route *model.ModelRoute) bool {
+	return route != nil && (route.InheritPrices ||
+		(route.InputPriceMicroUSDPerM == 0 && route.CachedInputPriceMicroUSDPerM == 0 && route.OutputPriceMicroUSDPerM == 0))
+}
+
+// routeMarkupBPS normalizes old rows and synthetic routes that predate the
+// markup column. 10000 basis points is a 1.00x selling multiplier.
+func routeMarkupBPS(route *model.ModelRoute) int64 {
+	if route == nil || route.MarkupBPS <= 0 {
+		return 10000
+	}
+	return int64(route.MarkupBPS)
+}
+
+// markupAmountMicroUSD applies a route's multiplier to an already calculated
+// provider cost. Rounding happens once on the final request amount so dynamic
+// credit usage stays as close as possible to the upstream bill.
+func markupAmountMicroUSD(amount int64, route *model.ModelRoute) int64 {
+	if amount <= 0 {
+		return 0
+	}
+	return (amount*routeMarkupBPS(route) + 5000) / 10000
+}
+
 // imageSellingPrices is the image-route counterpart of chatSellingPrices.
 func imageSellingPrices(route *model.ModelRoute, atomic *model.ProviderModel) (image, in, out int64) {
 	image, in, out = route.ImagePriceMicroUSD, route.InputPriceMicroUSDPerM, route.OutputPriceMicroUSDPerM
@@ -347,6 +447,27 @@ func imageSellingPrices(route *model.ModelRoute, atomic *model.ProviderModel) (i
 		return atomic.ImagePriceMicroUSD, atomic.InputPriceMicroUSDPerM, atomic.OutputPriceMicroUSDPerM
 	}
 	return
+}
+
+func imageRouteUsesModelPrices(route *model.ModelRoute) bool {
+	return route != nil && (route.InheritPrices ||
+		(route.ImagePriceMicroUSD == 0 && route.InputPriceMicroUSDPerM == 0 && route.OutputPriceMicroUSDPerM == 0))
+}
+
+// videoSellingPrices is the video-route counterpart of chatSellingPrices.
+func videoSellingPrices(route *model.ModelRoute, atomic *model.ProviderModel) (video, perSecond, in, out int64) {
+	video, perSecond = route.VideoPriceMicroUSD, route.VideoPriceMicroUSDPerSecond
+	in, out = route.InputPriceMicroUSDPerM, route.OutputPriceMicroUSDPerM
+	if video == 0 && perSecond == 0 && in == 0 && out == 0 && atomic != nil {
+		return atomic.VideoPriceMicroUSD, atomic.VideoPriceMicroUSDPerSecond, atomic.InputPriceMicroUSDPerM, atomic.OutputPriceMicroUSDPerM
+	}
+	return
+}
+
+func videoRouteUsesModelPrices(route *model.ModelRoute) bool {
+	return route != nil && (route.InheritPrices ||
+		(route.VideoPriceMicroUSD == 0 && route.VideoPriceMicroUSDPerSecond == 0 &&
+			route.InputPriceMicroUSDPerM == 0 && route.OutputPriceMicroUSDPerM == 0))
 }
 
 // routeType normalizes a route's model type; legacy empty means chat
@@ -374,8 +495,8 @@ func buildRouting(members []model.ModelRouteMember) ([][]model.Provider, map[int
 	return groupByPriority(providers), memberByProvider
 }
 
-// parseExtraParams decodes an atomic model's extra_params JSON object;
-// invalid or empty input yields nil (no merge)
+// parseExtraParams decodes an atomic model's persisted default-params JSON;
+// invalid or empty input yields nil.
 func parseExtraParams(raw string) map[string]any {
 	if raw == "" {
 		return nil
@@ -516,7 +637,7 @@ func ListModels(c *gin.Context) {
 	models := []gin.H{}
 	seen := map[string]bool{}
 	add := func(name string) {
-		if name == "" || seen[name] {
+		if name == "" || seen[name] || !modelAllowed(c, name) {
 			return
 		}
 		seen[name] = true

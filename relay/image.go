@@ -123,34 +123,42 @@ func ImagesGenerations(c *gin.Context) {
 
 	var req ImageRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		imageError(c, http.StatusBadRequest, "invalid request: "+err.Error())
+		mediaError(c, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
 	if req.Model == "" || req.Prompt == "" {
-		imageError(c, http.StatusBadRequest, "model and prompt are required")
+		mediaError(c, http.StatusBadRequest, "model and prompt are required")
+		return
+	}
+	if !modelAllowed(c, req.Model) {
+		rejectModelAccess(c, req.Model)
 		return
 	}
 	if req.Stream != nil && *req.Stream {
-		imageError(c, http.StatusBadRequest, "stream is not supported yet for image generation")
+		mediaError(c, http.StatusBadRequest, "stream is not supported yet for image generation")
 		return
 	}
 	images, err := normalizeImageInputs(req.Image)
 	if err != nil {
-		imageError(c, http.StatusBadRequest, err.Error())
+		mediaError(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	req.ImageList = images
 
 	route, err := resolveRoute(req.Model)
 	if err != nil || routeType(route) != model.ModelTypeImage || len(route.Members) == 0 {
-		imageError(c, http.StatusNotFound, "no available image provider for model: "+req.Model)
+		mediaError(c, http.StatusNotFound, "no available image provider for model: "+req.Model)
+		return
+	}
+	if err := preflightImageRequest(&req, route); err != nil {
+		mediaErrorFrom(c, http.StatusBadRequest, err)
 		return
 	}
 
 	if req.Async {
 		taskID, err := model.NewGenerationTaskID("imggen")
 		if err != nil {
-			imageError(c, http.StatusInternalServerError, "failed to create task id")
+			mediaError(c, http.StatusInternalServerError, "failed to create task id")
 			return
 		}
 		reqJSON, _ := json.Marshal(req)
@@ -167,7 +175,7 @@ func ImagesGenerations(c *gin.Context) {
 			RequestID:   requestID,
 		}
 		if err := model.CreateGenerationTask(task); err != nil {
-			imageError(c, http.StatusInternalServerError, "failed to create task: "+err.Error())
+			mediaError(c, http.StatusInternalServerError, "failed to create task: "+err.Error())
 			return
 		}
 		go runImageTask(task, req, route, apiKeyID, apiKeyName, appName, appURL, requestID)
@@ -177,7 +185,7 @@ func ImagesGenerations(c *gin.Context) {
 
 	result, p, atomic, err := generateThroughRoute(&req, route)
 	if err != nil {
-		imageErrorFrom(c, http.StatusBadGateway, err)
+		mediaErrorFrom(c, http.StatusBadGateway, err)
 		logImageFailure(req, err.Error(), apiKeyID, apiKeyName, appName, appURL, start)
 		return
 	}
@@ -205,18 +213,21 @@ func generateThroughRoute(req *ImageRequest, route *model.ModelRoute) (*ImageRes
 				continue
 			}
 			atomic := memberByProvider[p.ID].ProviderModel
-
-			relayReq := *req
-			relayReq.Model = atomic.UpstreamModel
-			relayReq.EditModel = atomic.EditUpstreamModel
-			relayReq.ExtraParams = parseExtraParams(atomic.ExtraParams)
-			relayReq.Async = false
-			relayReq.Image = nil // normalized into ImageList; never forwarded as-is
+			relayReq, variant, prepareErr := prepareImageRequest(req, &atomic)
+			if prepareErr != nil {
+				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "request_variant_error", Message: prepareErr.Error()})
+				continue
+			}
+			sellingPricing, pricingErr := resolveRoutePricing(route, imagePricingContext(relayReq))
+			if pricingErr != nil {
+				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "selling_price_error", Message: pricingErr.Error()})
+				continue
+			}
 
 			log.Printf("relay: image model=%s -> %s provider=%d(%s) priority=%d",
-				req.Model, atomic.UpstreamModel, p.ID, p.Name, p.Priority)
+				req.Model, variant.UpstreamModel, p.ID, p.Name, p.Priority)
 
-			result, err := adapter.GenerateImage(&p, &relayReq)
+			result, err := adapter.GenerateImage(&p, relayReq)
 			if err != nil {
 				attempt, ok := err.(*UpstreamError)
 				if !ok {
@@ -227,11 +238,56 @@ func generateThroughRoute(req *ImageRequest, route *model.ModelRoute) (*ImageRes
 				log.Printf("relay: image provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
 				continue
 			}
+			result.Pricing = variant.Pricing
+			result.SellingPricing = sellingPricing
+			result.UpstreamModel = variant.UpstreamModel
 			return result, &p, &atomic, nil
 		}
 	}
 
 	return nil, nil, nil, routeErr
+}
+
+func preflightImageRequest(req *ImageRequest, route *model.ModelRoute) error {
+	routeErr := &RouteError{}
+	for i := range route.Members {
+		atomic := &route.Members[i].ProviderModel
+		relayReq, _, err := prepareImageRequest(req, atomic)
+		if err == nil {
+			_, err = resolveRoutePricing(route, imagePricingContext(relayReq))
+		}
+		if err == nil {
+			return nil
+		} else {
+			routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: atomic.Provider.Name, Type: "pricing_error", Message: err.Error()})
+		}
+	}
+	return routeErr
+}
+
+func prepareImageRequest(req *ImageRequest, atomic *model.ProviderModel) (*ImageRequest, *resolvedModelRule, error) {
+	baseConfig := parseExtraParams(atomic.ExtraParams)
+	probeReq := *req
+	probeReq.AdapterParams, probeReq.ExtraParams = splitAdapterParams(baseConfig)
+	probeReq.ExtraParams = mergeRequestParams(probeReq.ExtraParams, req.Params)
+	probeReq.Params = nil
+	variant, err := resolveModelRule(atomic, imagePricingContext(&probeReq), atomic.UpstreamModel, baseConfig)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	relayReq := *req
+	relayReq.Model = variant.UpstreamModel
+	relayReq.EditModel = atomic.EditUpstreamModel
+	if variant.ExplicitEndpoint {
+		relayReq.EditModel = variant.UpstreamModel
+	}
+	relayReq.AdapterParams, relayReq.ExtraParams = splitAdapterParams(variant.ConfiguredParams)
+	relayReq.ExtraParams = mergeRequestParams(relayReq.ExtraParams, req.Params)
+	relayReq.Params = nil
+	relayReq.Async = false
+	relayReq.Image = nil // normalized into ImageList; never forwarded as-is
+	return &relayReq, variant, nil
 }
 
 // runImageTask executes an async image generation in the background: it
@@ -272,7 +328,7 @@ func runImageTask(task *model.GenerationTask, req ImageRequest, route *model.Mod
 func GetImageGeneration(c *gin.Context) {
 	task, err := model.GetGenerationTask(c.Param("id"))
 	if err != nil || task.UserID != c.GetInt("user_id") {
-		imageError(c, http.StatusNotFound, "no task found with id: "+c.Param("id"))
+		mediaError(c, http.StatusNotFound, "no task found with id: "+c.Param("id"))
 		return
 	}
 	c.JSON(http.StatusOK, taskEnvelope(task))
@@ -316,9 +372,9 @@ func logImageFailure(req ImageRequest, errMsg string, apiKeyID, apiKeyName any, 
 	})
 }
 
-// imageErrorFrom relays a failure with the upstream's own status code, error
-// type and provider when they're known.
-func imageErrorFrom(c *gin.Context, status int, err error) {
+// mediaErrorFrom relays a failure with the upstream's own status code, error
+// type and provider when they're known. Shared with the videos endpoint.
+func mediaErrorFrom(c *gin.Context, status int, err error) {
 	c.JSON(status, gin.H{"error": errorPayload(err, "upstream_error")})
 }
 
@@ -341,7 +397,9 @@ func decodeTaskError(stored string) map[string]any {
 	return map[string]any{"message": stored, "type": "upstream_error"}
 }
 
-func imageError(c *gin.Context, status int, msg string) {
+// mediaError renders a gateway-side (non-upstream) failure. Shared by the
+// images and videos endpoints.
+func mediaError(c *gin.Context, status int, msg string) {
 	errType := "invalid_request_error"
 	if status >= http.StatusInternalServerError {
 		errType = "upstream_error"
@@ -357,7 +415,7 @@ func imageError(c *gin.Context, status int, msg string) {
 func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderModel, route *model.ModelRoute, result *ImageResult, apiKeyID, apiKeyName any, appName, appURL, requestID string, start time.Time) {
 	entry := &model.CallLog{
 		Model:              req.Model,
-		UpstreamModel:      atomic.UpstreamModel,
+		UpstreamModel:      result.UpstreamModel,
 		RouteName:          realRouteName(route),
 		CallType:           model.ModelTypeImage,
 		RequestID:          requestID,
@@ -372,22 +430,41 @@ func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderMod
 		ImagePriceMicroUSD: atomic.ImagePriceMicroUSD,
 		DurationMs:         time.Since(start).Milliseconds(),
 		Status:             "success",
+		MarkupBPS:          int(routeMarkupBPS(route)),
+	}
+	if entry.UpstreamModel == "" {
+		entry.UpstreamModel = atomic.UpstreamModel
 	}
 
-	entry.CostMicroUSD = int64(result.ImageCount) * atomic.ImagePriceMicroUSD
+	usage := model.PricingUsage{Requests: 1, Outputs: result.ImageCount, InputCharacters: pricingCharacters(req.Prompt)}
+	if result.Pricing == nil {
+		entry.CostMicroUSD = int64(result.ImageCount) * atomic.ImagePriceMicroUSD
+	}
 	if result.Usage != nil {
 		entry.PromptTokens = result.Usage.InputTokens
 		entry.CompletionTokens = result.Usage.OutputTokens
 		entry.TotalTokens = result.Usage.TotalTokens
-		entry.InputPriceMicroUSDPerM = atomic.InputPriceMicroUSDPerM
-		entry.OutputPriceMicroUSDPerM = atomic.OutputPriceMicroUSDPerM
-		entry.CostMicroUSD += tokenAmountMicroUSD(entry.PromptTokens, 0, entry.CompletionTokens, atomic.InputPriceMicroUSDPerM, 0, atomic.OutputPriceMicroUSDPerM)
+		usage.InputTokens, usage.OutputTokens = entry.PromptTokens, entry.CompletionTokens
+		if result.Pricing == nil {
+			entry.InputPriceMicroUSDPerM = atomic.InputPriceMicroUSDPerM
+			entry.OutputPriceMicroUSDPerM = atomic.OutputPriceMicroUSDPerM
+			entry.CostMicroUSD += tokenAmountMicroUSD(entry.PromptTokens, 0, entry.CompletionTokens, atomic.InputPriceMicroUSDPerM, 0, atomic.OutputPriceMicroUSDPerM)
+		}
+	}
+	if result.Pricing != nil {
+		result.Pricing.apply(entry, usage, model.ModelTypeImage)
 	}
 
-	imagePrice, inPrice, outPrice := imageSellingPrices(route, atomic)
-	entry.ChargedMicroUSD = int64(result.ImageCount) * imagePrice
-	if result.Usage != nil {
-		entry.ChargedMicroUSD += tokenAmountMicroUSD(entry.PromptTokens, 0, entry.CompletionTokens, inPrice, 0, outPrice)
+	if result.SellingPricing != nil {
+		result.SellingPricing.applySelling(entry, usage)
+	} else if imageRouteUsesModelPrices(route) {
+		entry.ChargedMicroUSD = markupAmountMicroUSD(entry.CostMicroUSD, route)
+	} else {
+		imagePrice, inPrice, outPrice := imageSellingPrices(route, atomic)
+		entry.ChargedMicroUSD = int64(result.ImageCount) * imagePrice
+		if result.Usage != nil {
+			entry.ChargedMicroUSD += tokenAmountMicroUSD(entry.PromptTokens, 0, entry.CompletionTokens, inPrice, 0, outPrice)
+		}
 	}
 
 	go model.CreateCallLog(entry)

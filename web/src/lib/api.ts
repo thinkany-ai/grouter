@@ -4,7 +4,7 @@ export interface Provider {
   id: number
   name: string
   display_name: string
-  type: number // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom, 6=OpenRouter, 7=fal.ai
+  type: number // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom, 6=OpenRouter, 7=fal.ai, 11=Kie, 12=APIMart, 13=Replicate
   api_type: string // "openai" or "anthropic"
   base_url: string
   models: string[] // ["display_name:model_id"] or ["model_id"]
@@ -120,9 +120,34 @@ export interface User {
   username: string
   status: number
   is_admin: boolean
+  user_group_id: number | null
+  user_group?: UserGroup | null
   wallet_balance_micro_usd: number
   created_at: string
   updated_at: string
+}
+
+export interface UserGroupModel {
+  id: number
+  user_group_id: number
+  model_name: string
+  created_at: string
+}
+
+export interface UserGroup {
+  id: number
+  name: string
+  markup_bps: number
+  models: UserGroupModel[]
+  user_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface UserGroupRequest {
+  name: string
+  markup_bps: number
+  model_names: string[]
 }
 
 export interface TestProviderRequest {
@@ -132,7 +157,7 @@ export interface TestProviderRequest {
   provider_id?: number
   base_url?: string
   models: string[]
-  model_type?: string // "chat" (default) or "image"
+  model_type?: string // "chat" (default), "image", "video", "audio" or "music"
   openrouter_order?: string[]
   openrouter_only?: string[]
   openrouter_ignore?: string[]
@@ -143,6 +168,7 @@ export interface TestResult {
   model: string
   success: boolean
   error?: string
+  warning?: string // passed, but something is worth a second look
 }
 
 export interface TestProviderResponse {
@@ -163,13 +189,37 @@ export interface CallLog {
   api_key_name: string
   app_name: string
   app_url: string
-  call_type: string // "chat" or "image"
+  call_type: string // "chat", "image", "video", "audio" or "music"
   request_id: string
   stream: boolean
   async: boolean
   first_token_ms: number
   image_count: number
   image_price_micro_usd: number
+  video_count: number
+  video_seconds: number
+  video_price_micro_usd: number
+  video_price_micro_usd_per_second: number
+  pricing_rule: string
+  pricing_params: string
+  pricing_rates: string
+  pricing_usage: string
+  selling_pricing_rule: string
+  selling_pricing_params: string
+  selling_pricing_rates: string
+  selling_pricing_usage: string
+  audio_count: number
+  audio_seconds: number
+  audio_price_micro_usd: number
+  audio_price_micro_usd_per_second: number
+  music_count: number
+  music_seconds: number
+  music_price_micro_usd: number
+  music_price_micro_usd_per_second: number
+  billing_mode: string
+  credits: number
+  credits_estimated: boolean
+  credit_price_micro_usd_per_k: number
   prompt_tokens: number
   cached_tokens: number
   completion_tokens: number
@@ -177,6 +227,9 @@ export interface CallLog {
   input_price_micro_usd_per_m: number
   output_price_micro_usd_per_m: number
   markup_bps: number
+  user_group_id: number
+  user_group_name: string
+  user_group_markup_bps: number
   cost_micro_usd: number
   charged_micro_usd: number
   duration_ms: number
@@ -196,12 +249,22 @@ export interface ProviderModel {
   name: string // required, unique per provider
   display_name: string // optional human-friendly label
   upstream_model: string
-  edit_upstream_model: string // optional image-edit model id (e.g. fal's ".../edit")
-  model_type: string // "chat" or "image"
+  edit_upstream_model: string // optional image-to-image / image-to-video / audio-to-audio model id (e.g. fal's ".../edit")
+  model_type: string // "chat", "image", "video", "audio" or "music"
   input_price_micro_usd_per_m: number
   output_price_micro_usd_per_m: number
   cached_input_price_micro_usd_per_m: number
   image_price_micro_usd: number
+  video_price_micro_usd: number
+  video_price_micro_usd_per_second: number
+  audio_price_micro_usd: number
+  audio_price_micro_usd_per_second: number
+  music_price_micro_usd: number
+  music_price_micro_usd_per_second: number
+  billing_mode: string // "media", "input_characters" or "provider_credits"
+  credit_price_micro_usd_per_k: number
+  pricing_rules: string
+  upstream_variants: string
   extra_params: string
   status: number
   created_at: string
@@ -226,11 +289,19 @@ export interface ModelRoute {
   id: number
   public_model: string
   display_name: string // optional human-friendly label
-  model_type: string // "chat" or "image"
+  model_type: string // "chat", "image", "video", "audio" or "music"
   input_price_micro_usd_per_m: number
   output_price_micro_usd_per_m: number
   cached_input_price_micro_usd_per_m: number
   image_price_micro_usd: number
+  video_price_micro_usd: number
+  video_price_micro_usd_per_second: number
+  audio_price_micro_usd: number
+  audio_price_micro_usd_per_second: number
+  music_price_micro_usd: number
+  music_price_micro_usd_per_second: number
+  pricing_rules: string
+  markup_bps: number
   status: number
   members: ModelRouteMember[]
   created_at: string
@@ -252,6 +323,14 @@ export interface RouteRequest {
   output_price_micro_usd_per_m: number
   cached_input_price_micro_usd_per_m: number
   image_price_micro_usd: number
+  video_price_micro_usd: number
+  video_price_micro_usd_per_second: number
+  audio_price_micro_usd: number
+  audio_price_micro_usd_per_second: number
+  music_price_micro_usd: number
+  music_price_micro_usd_per_second: number
+  pricing_rules: string
+  markup_bps: number
   status?: number
   members: RouteMemberRequest[]
 }
@@ -488,12 +567,45 @@ export async function listUsers(): Promise<User[]> {
   return res.data ?? []
 }
 
-export async function createUser(username: string, password: string): Promise<User> {
+export async function createUser(username: string, password: string, userGroupID: number | null = null): Promise<User> {
   const res = await apiFetch<{ data: User }>("/api/users", {
     method: "POST",
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, user_group_id: userGroupID }),
   })
   return res.data
+}
+
+export async function updateUserGroup(userID: number, userGroupID: number | null): Promise<User> {
+  const res = await apiFetch<{ data: User }>(`/api/users/${userID}/group`, {
+    method: "PUT",
+    body: JSON.stringify({ user_group_id: userGroupID }),
+  })
+  return res.data
+}
+
+export async function listUserGroups(): Promise<UserGroup[]> {
+  const res = await apiFetch<{ data: UserGroup[] }>("/api/user-groups")
+  return res.data ?? []
+}
+
+export async function createUserGroup(req: UserGroupRequest): Promise<UserGroup> {
+  const res = await apiFetch<{ data: UserGroup }>("/api/user-groups", {
+    method: "POST",
+    body: JSON.stringify(req),
+  })
+  return res.data
+}
+
+export async function updateUserGroupDefinition(id: number, req: UserGroupRequest): Promise<UserGroup> {
+  const res = await apiFetch<{ data: UserGroup }>(`/api/user-groups/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(req),
+  })
+  return res.data
+}
+
+export async function deleteUserGroup(id: number): Promise<void> {
+  return apiFetch<void>(`/api/user-groups/${id}`, { method: "DELETE" })
 }
 
 export async function creditUser(userID: number, amountMicroUSD: number, note: string): Promise<Wallet> {
@@ -535,8 +647,8 @@ export async function redeemWallet(code: string): Promise<Wallet> {
 
 export interface PlaygroundModel { name: string; type: string; source: "route" | "model" }
 
-export async function listPlaygroundModels(): Promise<PlaygroundModel[]> {
-  const res = await apiFetch<{ data: PlaygroundModel[] }>("/api/playground/models")
+export async function listPlaygroundModels(includeAll = false): Promise<PlaygroundModel[]> {
+  const res = await apiFetch<{ data: PlaygroundModel[] }>(`/api/playground/models${includeAll ? "?all=true" : ""}`)
   return res.data ?? []
 }
 

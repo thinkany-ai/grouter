@@ -173,7 +173,7 @@ function StorageSettings() {
     </div>
 
   return <div className="max-w-2xl space-y-6">
-    <PageHeader title={t("Storage")} description={t("Rehost generated images on your own S3-compatible storage. When configured, image URLs returned to callers point to your storage instead of the upstream provider.")} />
+    <PageHeader title={t("Storage")} description={t("Rehost generated media — images, video, audio and music — on your own S3-compatible storage. When configured, the URLs returned to callers point to your storage instead of the upstream provider.")} />
     {loading ? <p className="text-sm text-muted-foreground">{t("Loading…")}</p> : <div className="space-y-5 rounded-xl border bg-card p-5">
       <div className="flex items-center justify-between">
         <h3 className="font-medium">{t("S3-compatible storage")}</h3>
@@ -189,7 +189,7 @@ function StorageSettings() {
         {field("secret_access_key", t("Secret Access Key"), secretSet ? t("Leave empty to keep current") : "••••••••", "password")}
       </div>
       {field("public_base_url", t("Public base URL"), "https://img.example.com")}
-      <p className="text-xs text-muted-foreground">{t("The public origin serving the bucket (custom domain or CDN). Returned image URLs are public_base_url + object key.")}</p>
+      <p className="text-xs text-muted-foreground">{t("The public origin serving the bucket (custom domain or CDN). Returned media URLs are public_base_url + object key.")}</p>
       {message && <p className={cn("break-all text-sm", message.kind === "ok" ? "text-emerald-600 dark:text-emerald-400" : "text-destructive")}>{message.text}</p>}
       <div className="flex gap-3">
         <Button onClick={save} disabled={saving}>{saving ? t("Saving…") : t("Save")}</Button>

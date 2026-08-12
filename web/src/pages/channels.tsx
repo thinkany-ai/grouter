@@ -49,6 +49,7 @@ import {
   Loader2,
   CheckCircle2,
   XCircle,
+  AlertTriangle,
   Copy,
   Check,
 } from "lucide-react"
@@ -59,6 +60,7 @@ interface ProviderPreset {
   api_type: string
   base_url: string
   test_model: string
+  test_model_type?: string // "chat" (default), "image", "video", "audio" or "music"
 }
 
 // Built-in presets: picking a type auto-fills name, display name, API type,
@@ -69,13 +71,15 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   8: { label: "DeepSeek", name: "deepseek", api_type: "openai", base_url: "https://api.deepseek.com", test_model: "deepseek-v4-flash" },
   9: { label: "MiniMax Token Plan", name: "minimax", api_type: "anthropic", base_url: "https://api.minimax.io/anthropic", test_model: "MiniMax-M3" },
   10: { label: "GLM Coding Plan", name: "glm", api_type: "anthropic", base_url: "https://api.z.ai/api/anthropic", test_model: "GLM-5.2" },
-  7: { label: "Fal", name: "fal", api_type: "other", base_url: "https://fal.run", test_model: "fal-ai/flux/schnell" },
-  11: { label: "Kie", name: "kie", api_type: "other", base_url: "https://api.kie.ai", test_model: "gpt-image-2-text-to-image" },
-  12: { label: "APIMart", name: "apimart", api_type: "other", base_url: "https://api.apimart.ai", test_model: "gpt-image-2" },
+  7: { label: "Fal", name: "fal", api_type: "other", base_url: "https://fal.run", test_model: "fal-ai/flux/schnell", test_model_type: "image" },
+  11: { label: "Kie", name: "kie", api_type: "other", base_url: "https://api.kie.ai", test_model: "gpt-image-2-text-to-image", test_model_type: "image" },
+  12: { label: "APIMart", name: "apimart", api_type: "other", base_url: "https://api.apimart.ai", test_model: "gpt-image-2", test_model_type: "image" },
+  13: { label: "Replicate", name: "replicate", api_type: "other", base_url: "https://api.replicate.com", test_model: "google/veo-3-fast", test_model_type: "video" },
+  14: { label: "ElevenLabs", name: "elevenlabs", api_type: "other", base_url: "https://api.elevenlabs.io", test_model: "eleven_multilingual_v2", test_model_type: "audio" },
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
-const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 5]
+const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 13, 14, 5]
 
 // Legacy types kept for existing rows but no longer offered in the picker
 const TYPE_LABELS: Record<number, string> = {
@@ -83,6 +87,16 @@ const TYPE_LABELS: Record<number, string> = {
   3: "Azure",
   4: "Gemini",
 }
+
+// What a connectivity test sends. Media providers serve several kinds of
+// model under one key, so the request format is picked explicitly.
+const TEST_MODEL_TYPES = [
+  { value: "chat", label: "Text generation" },
+  { value: "image", label: "Image generation" },
+  { value: "video", label: "Video generation" },
+  { value: "audio", label: "Audio generation" },
+  { value: "music", label: "Music generation" },
+]
 
 const API_TYPE_OPTIONS = [
   { value: "anthropic", label: "Anthropic Messages" },
@@ -95,10 +109,26 @@ const apiTypeLabel = (value: string) =>
 
 // Preview of the endpoint a connectivity test actually calls, per API type
 // and provider type (task-based providers have fixed submit endpoints)
-const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, type: number) => {
+const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, type: number, modelType: string) => {
   const base = (baseUrl || "https://api.example.com").replace(/\/+$/, "")
   if (type === 11) return `${base}/api/v1/jobs/createTask` // Kie
-  if (type === 12) return `${base}/v1/images/generations` // APIMart
+  if (type === 12) return `${base}/v1/${modelType === "video" ? "videos" : "images"}/generations` // APIMart
+  if (type === 14) { // ElevenLabs: a different endpoint per media kind
+    if (modelType === "music") return `${base}/v1/music`
+    if (testModel.toLowerCase().includes("sound")) return `${base}/v1/sound-generation`
+    return `${base}/v1/text-to-speech/{voice_id}`
+  }
+  if (type === 9 && (modelType === "audio" || modelType === "music")) { // MiniMax native media APIs
+    // The configured base URL points at MiniMax's chat dialect; media lives
+    // under /v1 on the bare host.
+    const host = base.replace(/\/(anthropic|v1)$/, "")
+    return `${host}/v1/${modelType === "music" ? "music_generation" : "t2a_v2"}`
+  }
+  if (type === 13) { // Replicate
+    return testModel.includes(":")
+      ? `${base}/v1/predictions`
+      : `${base}/v1/models/${testModel.replace(/^\/+/, "") || "{model}"}/predictions`
+  }
   switch (apiType) {
     case "anthropic":
       return `${base}/v1/messages`
@@ -118,6 +148,7 @@ interface ChannelFormState {
   key: string
   base_url: string
   test_model: string
+  test_model_type: string
 }
 
 const emptyForm: ChannelFormState = {
@@ -128,6 +159,7 @@ const emptyForm: ChannelFormState = {
   key: "",
   base_url: "",
   test_model: "",
+  test_model_type: "chat",
 }
 
 export default function ProvidersPage() {
@@ -187,7 +219,7 @@ export default function ProvidersPage() {
   const openCreateDialog = () => {
     setEditingChannel(null)
     const preset = PROVIDER_PRESETS[emptyForm.type]
-    setForm({ ...emptyForm, name: preset.name, display_name: preset.label, api_type: preset.api_type, base_url: preset.base_url, test_model: preset.test_model })
+    setForm({ ...emptyForm, name: preset.name, display_name: preset.label, api_type: preset.api_type, base_url: preset.base_url, test_model: preset.test_model, test_model_type: preset.test_model_type ?? "chat" })
     setTestResults(null)
     setTestError(null)
     setDialogOpen(true)
@@ -203,6 +235,7 @@ export default function ProvidersPage() {
       key: "",
       base_url: channel.base_url,
       test_model: channel.models?.[0] || PROVIDER_PRESETS[channel.type]?.test_model || "",
+      test_model_type: PROVIDER_PRESETS[channel.type]?.test_model_type ?? (channel.api_type === "other" || channel.api_type === "openai-image" ? "image" : "chat"),
     })
     setTestResults(null)
     setTestError(null)
@@ -324,7 +357,7 @@ export default function ProvidersPage() {
         provider_id: editingChannel?.id,
         base_url: form.base_url || undefined,
         models: [testModel],
-        model_type: form.api_type === "other" || form.api_type === "openai-image" ? "image" : "chat",
+        model_type: form.test_model_type,
       })
       setTestResults(result)
     } catch (err) {
@@ -571,19 +604,37 @@ export default function ProvidersPage() {
 
             <div className="grid gap-2">
               <Label htmlFor="test_model">{t("Test model")}</Label>
-              <Input
-                id="test_model"
-                value={form.test_model}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, test_model: e.target.value }))
-                }
-                placeholder={PROVIDER_PRESETS[form.type]?.test_model || "gpt-5.6-sol"}
-              />
+              <div className="grid grid-cols-[1fr_180px] gap-2">
+                <Input
+                  id="test_model"
+                  value={form.test_model}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, test_model: e.target.value }))
+                  }
+                  placeholder={PROVIDER_PRESETS[form.type]?.test_model || "gpt-5.6-sol"}
+                />
+                <Select
+                  value={form.test_model_type}
+                  onValueChange={(v) => setForm((f) => ({ ...f, test_model_type: String(v) }))}
+                  items={TEST_MODEL_TYPES.map((o) => ({ value: o.value, label: t(o.label) }))}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TEST_MODEL_TYPES.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {t(o.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <p className="text-xs text-muted-foreground">
-                {t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost.")}
+                {t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost; video tests only queue a job and never render a clip.")}
               </p>
               <p className="text-xs text-muted-foreground">
-                {t("Test endpoint:")} <span className="break-all font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model, Number(form.type))}</span>
+                {t("Test endpoint:")} <span className="break-all font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model, Number(form.type), form.test_model_type)}</span>
               </p>
             </div>
 
@@ -599,10 +650,22 @@ export default function ProvidersPage() {
                 </div>
               ) : testResults?.results[0] ? (
                 testResults.results[0].success ? (
+                  testResults.results[0].warning ? (
+                    <div className="flex min-w-0 items-start gap-1.5 text-amber-600">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span className="min-w-0">
+                        <span className="text-sm font-medium">{t("Test passed")}</span>
+                        <span className="block max-h-16 overflow-y-auto break-all font-mono text-xs leading-relaxed">
+                          {testResults.results[0].warning}
+                        </span>
+                      </span>
+                    </div>
+                  ) : (
                   <span className="flex items-center gap-1.5 text-sm text-green-600">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
                     {t("Test passed")}
                   </span>
+                  )
                 ) : (
                   <div className="flex min-w-0 items-start gap-1.5 text-red-600">
                     <XCircle className="mt-0.5 h-4 w-4 shrink-0" />

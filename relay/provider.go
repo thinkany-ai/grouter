@@ -18,6 +18,17 @@ type Provider interface {
 
 // GetProvider selects the adapter based on api_type, with fallback to provider type
 func GetProvider(p *model.Provider) Provider {
+	adapter := chatAdapterFor(p)
+	if p.Type == model.ProviderTypeMiniMax {
+		// MiniMax serves speech and music on its own endpoints while chat keeps
+		// whichever dialect api_type selected above.
+		return &MiniMaxProvider{chat: adapter}
+	}
+	return adapter
+}
+
+// chatAdapterFor resolves the adapter that speaks a provider's request format.
+func chatAdapterFor(p *model.Provider) Provider {
 	// api_type takes precedence
 	switch p.APIType {
 	case model.APITypeAnthropic:
@@ -35,6 +46,10 @@ func GetProvider(p *model.Provider) Provider {
 			return &KieProvider{}
 		case model.ProviderTypeAPIMart:
 			return &APIMartProvider{}
+		case model.ProviderTypeReplicate:
+			return &ReplicateProvider{}
+		case model.ProviderTypeElevenLabs:
+			return &ElevenLabsProvider{}
 		default:
 			return &OpenAIProvider{}
 		}
@@ -54,6 +69,10 @@ func GetProvider(p *model.Provider) Provider {
 		return &KieProvider{}
 	case model.ProviderTypeAPIMart:
 		return &APIMartProvider{}
+	case model.ProviderTypeReplicate:
+		return &ReplicateProvider{}
+	case model.ProviderTypeElevenLabs:
+		return &ElevenLabsProvider{}
 	default:
 		return &OpenAIProvider{}
 	}

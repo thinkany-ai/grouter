@@ -27,6 +27,15 @@ var imageDownloadClient = &http.Client{Timeout: 60 * time.Second}
 // normalizeImageInputs turns the "image" request field (string or array of
 // strings) into a flat list. Entries must be http(s) URLs or data URIs.
 func normalizeImageInputs(raw any) ([]string, error) {
+	return normalizeURLInputs(raw, "image")
+}
+
+// normalizeURLInputs is the shared reader behind every source-media field
+// (images on the images/videos endpoints, reference tracks on the audio and
+// music ones): it accepts a string or an array of strings and validates that
+// each entry is an http(s) URL or a base64 data URI. field names the request
+// parameter so the error tells the caller which one to fix.
+func normalizeURLInputs(raw any, field string) ([]string, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -34,16 +43,18 @@ func normalizeImageInputs(raw any) ([]string, error) {
 	switch v := raw.(type) {
 	case string:
 		items = []string{v}
+	case []string:
+		items = append(items, v...)
 	case []any:
 		for _, item := range v {
 			s, ok := item.(string)
 			if !ok {
-				return nil, errors.New("image must be a string or an array of strings")
+				return nil, errors.New(field + " must be a string or an array of strings")
 			}
 			items = append(items, s)
 		}
 	default:
-		return nil, errors.New("image must be a string or an array of strings")
+		return nil, errors.New(field + " must be a string or an array of strings")
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
@@ -52,7 +63,7 @@ func normalizeImageInputs(raw any) ([]string, error) {
 			continue
 		}
 		if !strings.HasPrefix(item, "http://") && !strings.HasPrefix(item, "https://") && !strings.HasPrefix(item, "data:") {
-			return nil, errors.New("each image must be an http(s) URL or a base64 data URI")
+			return nil, errors.New("each " + field + " must be an http(s) URL or a base64 data URI")
 		}
 		out = append(out, item)
 	}
@@ -110,6 +121,36 @@ func fetchImageBytes(source string) ([]byte, string, error) {
 	return data, mime, nil
 }
 
+// formFileDataURI reads an uploaded file into the base64 data URI every
+// adapter already understands. Video callers may upload the public
+// first_image_url (or the former input_reference) as a multipart file;
+// upstream video APIs take a URL or data URI instead, so the bytes are
+// normalized on the way in.
+func formFileDataURI(header *multipart.FileHeader) (string, error) {
+	if header.Size > maxSourceImageBytes {
+		return "", errors.New("source image exceeds the 32MB limit")
+	}
+	file, err := header.Open()
+	if err != nil {
+		return "", fmt.Errorf("failed to read uploaded image: %w", err)
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxSourceImageBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("failed to read uploaded image: %w", err)
+	}
+	if len(data) > maxSourceImageBytes {
+		return "", errors.New("source image exceeds the 32MB limit")
+	}
+
+	mimeType := header.Header.Get("Content-Type")
+	if !strings.HasPrefix(mimeType, "image/") {
+		mimeType = "image/png"
+	}
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
 func extensionForMime(mime string) string {
 	switch mime {
 	case "image/jpeg", "image/jpg":
@@ -149,6 +190,9 @@ func doImageEditRequest(req *ImageRequest, url string, setAuth func(*http.Reques
 		fields["output_compression"] = strconv.Itoa(*req.OutputCompression)
 	}
 	for key, value := range req.ExtraParams {
+		if _, exists := fields[key]; exists {
+			continue
+		}
 		if s, ok := value.(string); ok {
 			fields[key] = s
 			continue

@@ -9,17 +9,44 @@ import (
 	"github.com/grouter/grouter/model"
 )
 
-func TestImageExtension(t *testing.T) {
-	cases := []struct{ contentType, url, want string }{
-		{"image/png", "", ".png"},
-		{"image/jpeg; charset=binary", "", ".jpg"},
-		{"image/webp", "", ".webp"},
-		{"application/octet-stream", "https://v3b.fal.media/files/b/abc.jpeg", ".jpeg"},
-		{"", "https://example.com/x", ".png"},
+func TestMediaExtension(t *testing.T) {
+	cases := []struct{ contentType, url, mediaType, want string }{
+		{"image/png", "", model.ModelTypeImage, ".png"},
+		{"image/jpeg; charset=binary", "", model.ModelTypeImage, ".jpg"},
+		{"image/webp", "", model.ModelTypeImage, ".webp"},
+		{"application/octet-stream", "https://v3b.fal.media/files/b/abc.jpeg", model.ModelTypeImage, ".jpeg"},
+		{"", "https://example.com/x", model.ModelTypeImage, ".png"},
+		{"video/mp4", "", model.ModelTypeVideo, ".mp4"},
+		{"video/webm", "", model.ModelTypeVideo, ".webm"},
+		{"application/octet-stream", "https://v3.fal.media/files/b/out.mp4", model.ModelTypeVideo, ".mp4"},
+		{"", "https://example.com/clip", model.ModelTypeVideo, ".mp4"},
+		{"audio/mpeg", "", model.ModelTypeAudio, ".mp3"},
+		{"audio/wav", "", model.ModelTypeAudio, ".wav"},
+		{"audio/x-m4a", "", model.ModelTypeAudio, ".m4a"},
+		{"audio/flac; charset=binary", "", model.ModelTypeMusic, ".flac"},
+		{"application/octet-stream", "https://cdn.example.com/t/track.wav", model.ModelTypeMusic, ".wav"},
+		{"", "https://example.com/track", model.ModelTypeMusic, ".mp3"},
+		{"", "https://example.com/speech", model.ModelTypeAudio, ".mp3"},
 	}
 	for _, c := range cases {
-		if got := imageExtension(c.contentType, c.url); got != c.want {
-			t.Errorf("imageExtension(%q, %q) = %q, want %q", c.contentType, c.url, got, c.want)
+		if got := mediaExtension(c.contentType, c.url, c.mediaType); got != c.want {
+			t.Errorf("mediaExtension(%q, %q, %q) = %q, want %q", c.contentType, c.url, c.mediaType, got, c.want)
+		}
+	}
+}
+
+// The whole object is held in memory to sign the upload, so each family gets
+// a cap sized to what it actually produces.
+func TestRehostLimitPerMediaType(t *testing.T) {
+	cases := map[string]int{
+		model.ModelTypeImage: maxRehostImageBytes,
+		model.ModelTypeVideo: maxRehostVideoBytes,
+		model.ModelTypeAudio: maxRehostAudioBytes,
+		model.ModelTypeMusic: maxRehostAudioBytes,
+	}
+	for mediaType, want := range cases {
+		if got := rehostLimit(mediaType); got != want {
+			t.Errorf("rehostLimit(%q) = %d, want %d", mediaType, got, want)
 		}
 	}
 }
@@ -58,7 +85,7 @@ func TestRehostOne(t *testing.T) {
 		PathPrefix:      "grouter",
 	}
 
-	publicURL, err := rehostOne(cfg, src.URL+"/gen.png", "req_abc", 0)
+	publicURL, err := rehostOne(cfg, src.URL+"/gen.png", "req_abc", 0, model.ModelTypeImage)
 	if err != nil {
 		t.Fatalf("rehostOne: %v", err)
 	}
@@ -82,7 +109,7 @@ func TestRehostOneFailsOnUpstreamError(t *testing.T) {
 	src := httptest.NewServer(http.NotFoundHandler())
 	defer src.Close()
 	cfg := &model.StorageConfig{Endpoint: "http://127.0.0.1:0", Bucket: "b", AccessKeyID: "a", SecretAccessKey: "s", PublicBaseURL: "https://x"}
-	if _, err := rehostOne(cfg, src.URL+"/missing.png", "req", 0); err == nil {
+	if _, err := rehostOne(cfg, src.URL+"/missing.png", "req", 0, model.ModelTypeImage); err == nil {
 		t.Fatal("expected error for 404 source")
 	}
 }

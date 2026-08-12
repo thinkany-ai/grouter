@@ -18,7 +18,7 @@ type TestProviderRequest struct {
 	ProviderID               int      `json:"provider_id"` // use stored key when Key is empty
 	BaseURL                  string   `json:"base_url"`
 	Models                   []string `json:"models" binding:"required"`
-	ModelType                string   `json:"model_type"` // "chat" (default) or "image"
+	ModelType                string   `json:"model_type"` // "chat" (default), "image", "video", "audio" or "music"
 	OpenRouterOrder          []string `json:"openrouter_order"`
 	OpenRouterOnly           []string `json:"openrouter_only"`
 	OpenRouterIgnore         []string `json:"openrouter_ignore"`
@@ -29,6 +29,10 @@ type ModelTestResult struct {
 	Model   string `json:"model"`
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
+	// Warning is something worth an operator's attention that does not mean
+	// the provider is unusable, e.g. an upstream answering under a different
+	// model name than the one requested.
+	Warning string `json:"warning,omitempty"`
 }
 
 func TestProvider(c *gin.Context) {
@@ -84,7 +88,8 @@ func TestProvider(c *gin.Context) {
 			defer wg.Done()
 
 			modelID := model.ExtractModelID(modelEntry)
-			if err := runModelTest(provider, p, modelID, req.ModelType); err != nil {
+			warning, err := runModelTest(provider, p, modelID, req.ModelType)
+			if err != nil {
 				results[idx] = ModelTestResult{
 					Model:   modelEntry,
 					Success: false,
@@ -96,6 +101,7 @@ func TestProvider(c *gin.Context) {
 			results[idx] = ModelTestResult{
 				Model:   modelEntry,
 				Success: true,
+				Warning: warning,
 			}
 		}(i, m)
 	}
@@ -121,13 +127,31 @@ func TestProvider(c *gin.Context) {
 }
 
 // runModelTest sends the smallest possible request that proves the provider
-// serves the model. Image tests trigger a real 1-image generation, which may
-// incur upstream cost.
-func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType string) error {
+// serves the model, and returns a warning for anything odd but non-fatal.
+// Image tests trigger a real 1-image generation, which may incur upstream cost.
+func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType string) (string, error) {
+	if modelType == model.ModelTypeAudio || modelType == model.ModelTypeMusic {
+		return runMediaModelTest(provider, p, modelID, modelType)
+	}
+
+	if modelType == model.ModelTypeVideo {
+		// Video tests never render: a clip costs real money and takes minutes,
+		// so a provider that cannot merely queue the job is reported as
+		// untestable rather than being run to completion.
+		submitter, ok := provider.(relay.VideoTaskSubmitter)
+		if !ok {
+			return "", fmt.Errorf("provider type %s does not support video generation", model.ProviderTypeName(p.Type))
+		}
+		return "", submitter.SubmitVideoTask(p, &relay.VideoRequest{
+			Model:  modelID,
+			Prompt: "A slow pan across a calm blue lake",
+		})
+	}
+
 	if modelType == model.ModelTypeImage {
 		imageProvider, ok := provider.(relay.ImageProvider)
 		if !ok {
-			return fmt.Errorf("provider type %s does not support image generation", model.ProviderTypeName(p.Type))
+			return "", fmt.Errorf("provider type %s does not support image generation", model.ProviderTypeName(p.Type))
 		}
 		n := 1
 		testReq := &relay.ImageRequest{
@@ -138,16 +162,16 @@ func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType
 		// Task-based providers pass as soon as the upstream accepts the job;
 		// waiting minutes for the actual image proves nothing extra.
 		if submitter, ok := provider.(relay.ImageTaskSubmitter); ok {
-			return submitter.SubmitImageTask(p, testReq)
+			return "", submitter.SubmitImageTask(p, testReq)
 		}
 		result, err := imageProvider.GenerateImage(p, testReq)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if result.ImageCount == 0 {
-			return fmt.Errorf("upstream returned no images")
+			return "", fmt.Errorf("upstream returned no images")
 		}
-		return nil
+		return "", nil
 	}
 
 	maxTokens := 1
@@ -157,30 +181,103 @@ func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType
 		MaxTokens: &maxTokens,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	return validateTestResponse(modelID, resp)
 }
 
-// validateTestResponse checks that the upstream actually served the requested model
-func validateTestResponse(requestedModel string, resp *relay.ChatResponse) error {
+// runMediaModelTest proves an audio or music model works. Task-based
+// providers (fal, kie, replicate) pass as soon as the upstream accepts the
+// job; providers whose media APIs are synchronous have no job to queue, so
+// they perform a real — short and inexpensive — generation, the same trade-off
+// the image test makes.
+func runMediaModelTest(provider relay.Provider, p *model.Provider, modelID, modelType string) (string, error) {
+	req := &relay.MediaRequest{Model: modelID, Prompt: "A short calm piano phrase"}
+
+	if err := submitOrGenerateMedia(provider, p, req, modelType); err != nil {
+		return "", err
+	}
+	return missingStorageWarning(provider), nil
+}
+
+// submitOrGenerateMedia proves the key and model work, preferring a queued job
+// over a finished file.
+func submitOrGenerateMedia(provider relay.Provider, p *model.Provider, req *relay.MediaRequest, modelType string) error {
+	if modelType == model.ModelTypeMusic {
+		music, ok := provider.(relay.MusicProvider)
+		if !ok {
+			return fmt.Errorf("provider type %s does not support music generation", model.ProviderTypeName(p.Type))
+		}
+		if submitter, ok := provider.(relay.MusicTaskSubmitter); ok {
+			return submitter.SubmitMusicTask(p, req)
+		}
+		result, err := music.GenerateMusic(p, req)
+		if err != nil {
+			return err
+		}
+		if result.Count == 0 {
+			return fmt.Errorf("upstream returned no music")
+		}
+		return nil
+	}
+
+	audio, ok := provider.(relay.AudioProvider)
+	if !ok {
+		return fmt.Errorf("provider type %s does not support audio generation", model.ProviderTypeName(p.Type))
+	}
+	if submitter, ok := provider.(relay.AudioTaskSubmitter); ok {
+		return submitter.SubmitAudioTask(p, req)
+	}
+	result, err := audio.GenerateAudio(p, req)
+	if err != nil {
+		return err
+	}
+	if result.Count == 0 {
+		return fmt.Errorf("upstream returned no audio")
+	}
+	return nil
+}
+
+// missingStorageWarning flags a provider that answers with audio bytes while
+// no object storage is configured. The key and model are fine — the test
+// proved that — but real requests have nowhere to put the result, and finding
+// that out on the first live call is worse than hearing it here.
+func missingStorageWarning(provider relay.Provider) string {
+	backed, ok := provider.(relay.StorageBackedProvider)
+	if !ok || !backed.RequiresObjectStorage() {
+		return ""
+	}
+	cfg, err := model.GetStorageConfig()
+	if err == nil && cfg.Enabled() {
+		return ""
+	}
+	return "this provider returns the audio inline rather than as a URL, so generations will fail until object storage is configured under Settings → Storage"
+}
+
+// validateTestResponse checks that the upstream actually answered, and reports
+// a name mismatch as a warning rather than a failure. A different model name
+// is a signal worth showing — a wrong base URL, or a reseller quietly
+// substituting a cheaper model — but plenty of legitimate upstreams never
+// echo the requested id: aggregators and proxies answer under their own
+// internal id, and subscription-plan endpoints map every request onto one
+// backend. Failing the test would block a provider that works.
+func validateTestResponse(requestedModel string, resp *relay.ChatResponse) (string, error) {
 	if resp == nil {
-		return fmt.Errorf("empty response")
+		return "", fmt.Errorf("empty response")
 	}
 
 	// Check response has choices with content
 	if len(resp.Choices) == 0 {
-		return fmt.Errorf("no choices in response")
+		return "", fmt.Errorf("no choices in response")
 	}
 
-	// Check the response model matches what we requested
-	// Some providers return a slightly different model name (e.g. with a date suffix),
-	// so we check if the requested model is a prefix/substring of the returned model
+	// Some providers return a slightly different model name (e.g. with a date
+	// suffix), so a prefix/substring match counts as the same model
 	if resp.Model != "" && !modelMatches(requestedModel, resp.Model) {
-		return fmt.Errorf("model mismatch: requested %q but got %q", requestedModel, resp.Model)
+		return fmt.Sprintf("upstream answered as %q, not the requested %q — fine for aggregators and plan endpoints, but check the base URL if you did not expect it", resp.Model, requestedModel), nil
 	}
 
-	return nil
+	return "", nil
 }
 
 // modelMatches checks if the returned model is compatible with the requested one

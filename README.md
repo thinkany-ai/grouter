@@ -4,11 +4,12 @@ gRouter is a self-hosted AI gateway and control plane. It provides one OpenAI-co
 
 ## Features
 
-- OpenAI-compatible chat and image-generation endpoints
-- OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, and custom providers
+- OpenAI-compatible chat, image, video, audio and music generation endpoints
+- OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, and custom providers
 - Weighted and priority-based model routing with provider failover
 - Multi-tenant username/password authentication
 - Per-user API keys, logs, wallet balances, and transaction history
+- User groups with public-model allow-lists and selling-price multipliers
 - API-key spending limits and expiration dates
 - Redemption codes and administrator wallet credits
 - Request cost, token, latency, and throughput observability
@@ -127,7 +128,76 @@ Available model endpoints:
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
 | `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
 | `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
+| `POST` | `/api/v1/videos/generations` | Unified video generation for fal, Replicate, Kie and APIMart. Use `"duration"` for length. Top-level `first_image_url`/`last_image_url` drive keyframe video, while `reference_image_urls`/`reference_audio_urls`/`reference_video_urls` drive reference-to-video. Omit media fields for text-to-video. Asynchronous by default; pass `"async": false` to block. |
+| `GET` | `/api/v1/videos/generations/{id}` | Poll a video job. On completion the clips are listed under `data[].url`. |
+| `GET` | `/api/v1/videos/generations/{id}/content` | Stream the finished clip's bytes. Range requests are forwarded. |
+| `GET` | `/api/v1/videos/generations` | List your recent video jobs. |
+| `DELETE` | `/api/v1/videos/generations/{id}` | Forget a video job. Files already rehosted to object storage are left in place. |
+| `POST` | `/api/v1/audio/speech` | OpenAI-compatible synchronous text-to-speech. Accepts `model`, `input`, `voice`, `response_format`, `speed`, and `instructions`; returns the audio bytes directly. |
+| `POST` | `/api/v1/audios/generations` | Generic audio generation (speech, sound effects, ambience), served by fal, Replicate, Kie, MiniMax and ElevenLabs models. Same task shape as video generation: asynchronous by default, `"async": false` blocks until the file is ready. Pass `"voice"` for speech models and `"audio"` (URL or data URI) for continuation and voice cloning. |
+| `GET` | `/api/v1/audios/generations/{id}` | Poll an audio job. On completion the files are listed under `data[].url`. `GET` on the collection lists recent jobs, `DELETE` forgets one, and `/content` streams the bytes. |
+| `POST` | `/api/v1/music` | Music generation, served by Suno on Kie, minimax-music on fal, Replicate music models, and MiniMax's and ElevenLabs' own endpoints. Adds `"lyrics"` and `"instrumental"` for models that separate the words from the style prompt. |
+| `GET` | `/api/v1/music/{id}` | Poll a music job. Same collection, `DELETE` and `/content` routes as audio. |
 | `POST` | `/api/anthropic/v1/messages` | Anthropic-native Messages endpoint. Also served at `/api/v1/v1/messages` and `/api/v1/messages`, so Anthropic SDKs pointed at the OpenAI base URL (`…/api/v1`) work unchanged. |
+
+ElevenLabs answers with audio bytes rather than a hosted URL. The synchronous
+`/audio/speech` endpoint returns those bytes directly; task-based
+`/audios/generations` requires S3-compatible storage so the result remains
+addressable after the request. Configure it under Settings → Storage.
+
+Every atomic model uses the same ordered request-variant rules. Each rule owns
+three decisions: which request fields it matches, which provider model and
+default parameters it calls, and which provider-cost schedule applies. Caller
+parameters override model and variant defaults. Conditions can
+compare typed values or test whether fields such as
+`first_image_url`, `audio`, or `reference_image_urls` exist or are
+non-empty. Conditions within a rule match all (`condition_logic: "all"`, the
+backward-compatible default) or any (`condition_logic: "any"`) predicate, so
+several alternative reference inputs can share one endpoint and price. A rule
+can contain several additive charges, each with its own optional conditions.
+This lets one endpoint charge different output-second rates for 768p and 2K
+without duplicating the routing rule. Charges can use requests, generated
+outputs, output seconds, input/cached/output tokens, input characters,
+provider-reported credits, or the number of items in a request parameter array.
+Parameter-array charges support included free items, such as five free
+`reference_image_urls` followed by a per-image overage. The first
+matching rule wins; an optional conditionless rule at the end
+acts as the default. Without a default, an unmatched request is rejected before
+an upstream call is made. Generation endpoints perform this pricing preflight
+before creating an async task, so an unpriced request returns HTTP 400 instead
+of a queued task that later fails. A matched variant must also have at least one
+applicable charge; otherwise it is rejected before the provider call. An
+explicitly matched zero-rate charge remains valid for intentionally free use.
+
+The rule system is identical for chat, image, video, audio, and music models;
+`mode` is only a compatibility match field, never a routing requirement. For
+video, the gateway derives reference-to-video when any `reference_*_urls`
+field is non-empty, image-to-video when `first_image_url` is present, and text-to-video
+otherwise. Adapters translate those canonical fields to each provider's native
+request schema; `params` remains an escape hatch for inputs with no common
+representation. Existing model/edit and video-mode settings remain
+readable and are converted into request-variant rules when edited in the Models
+panel.
+
+Direct ElevenLabs supplies provider-credit usage in the `character-cost`
+response header. fal's Eleven v3 response has no usage field, so its suggested
+rule uses locally counted input characters. A route with no fixed selling
+prices charges the measured provider cost from the matched rule multiplied by
+the route's markup. Routes can instead define ordered selling-price rules with
+the same public request conditions and additive billing units. Route rules do
+not select provider endpoints or add request defaults: they only determine
+what the caller pays. An unconditional route rule is the fixed-price case;
+conditional rules add price tiers. When route rules are configured, every
+request must match one before a task is created or a provider is called. Cost
+markup remains the other configuration mode. Legacy fixed-price columns stay
+readable and the Routes editor converts them to an unconditional rule on save.
+
+Administrators can assign any user, including an administrator, to a user group. A grouped user can
+only call the public model and route names selected for that group; the same
+allow-list filters both `GET /api/v1/models` and the dashboard playground. An
+empty allow-list denies every model. After the route selling price is
+calculated, the group multiplier is applied to the final charge and recorded
+on the call log. Users without a group remain unrestricted at `1×`.
 
 ## Deployment
 

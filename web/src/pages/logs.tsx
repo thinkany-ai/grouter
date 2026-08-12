@@ -56,6 +56,28 @@ interface TipRow {
   sep?: boolean
 }
 
+const PRICING_RATE_LABELS: Record<string, { label: string; suffix: string }> = {
+  per_request_micro_usd: { label: "Per request", suffix: "/ req" },
+  per_output_micro_usd: { label: "Per output", suffix: "/ output" },
+  per_second_micro_usd: { label: "Per second", suffix: "/ s" },
+  input_tokens_micro_usd_per_m: { label: "Input tokens", suffix: "/ 1M" },
+  cached_input_tokens_micro_usd_per_m: { label: "Cached input tokens", suffix: "/ 1M" },
+  output_tokens_micro_usd_per_m: { label: "Output tokens", suffix: "/ 1M" },
+  input_characters_micro_usd_per_k: { label: "Input characters", suffix: "/ 1K" },
+  provider_credits_micro_usd_per_k: { label: "Provider credits", suffix: "/ 1K" },
+}
+
+const PRICING_USAGE_LABELS: Record<string, { label: string; suffix: string }> = {
+  requests: { label: "Requests", suffix: "" },
+  outputs: { label: "Outputs", suffix: "" },
+  seconds: { label: "Seconds", suffix: "s" },
+  input_tokens: { label: "Input tokens", suffix: " tok" },
+  cached_input_tokens: { label: "Cached input tokens", suffix: " tok" },
+  output_tokens: { label: "Output tokens", suffix: " tok" },
+  input_characters: { label: "Input characters", suffix: " ch" },
+  provider_credits: { label: "Provider credits", suffix: " cr" },
+}
+
 // The table wrapper clips overflow, so the panel is fixed-positioned from the trigger rect.
 function DetailTip({ title, rows }: { title: string; rows: TipRow[] }) {
   const [pos, setPos] = useState<{ left: number; top: number; above: boolean } | null>(null)
@@ -153,8 +175,8 @@ export default function LogsPage() {
               <TableHead>{t("Cost")}</TableHead>
               <TableHead>{t("Speed")}</TableHead>
               <TableHead>{t("First token / Total")}</TableHead>
-              <TableHead>{t("Finish Reason")}</TableHead>
               <TableHead>{t("Status")}</TableHead>
+              <TableHead>{t("Finish Reason / Error")}</TableHead>
               <TableHead>{t("Request ID")}</TableHead>
             </TableRow>
           </TableHeader>
@@ -174,27 +196,92 @@ export default function LogsPage() {
             ) : (
               logs.map((entry) => {
                 const isImage = entry.call_type === "image"
+                // Video, audio and music are all billed per generated file plus
+                // per second, and report the same trio of columns.
+                const media =
+                  entry.call_type === "video"
+                    ? { unit: "vid", label: t("Video price"), count: entry.video_count, seconds: entry.video_seconds, price: entry.video_price_micro_usd, perSecond: entry.video_price_micro_usd_per_second }
+                    : entry.call_type === "audio"
+                    ? { unit: "aud", label: t("Audio price"), count: entry.audio_count, seconds: entry.audio_seconds, price: entry.audio_price_micro_usd, perSecond: entry.audio_price_micro_usd_per_second }
+                    : entry.call_type === "music"
+                    ? { unit: "trk", label: t("Music price"), count: entry.music_count, seconds: entry.music_seconds, price: entry.music_price_micro_usd, perSecond: entry.music_price_micro_usd_per_second }
+                    : null
+                // Media calls report generated units instead of tokens
+                const units = isImage
+                  ? `${entry.image_count} img`
+                  : media
+                  ? `${media.count} ${media.unit}${media.seconds > 0 ? ` · ${media.seconds}s` : ""}`
+                  : ""
                 const totalTokens = entry.total_tokens || entry.prompt_tokens + entry.completion_tokens
                 const markup = entry.markup_bps / 10000 || 1
-                const tokenRows: TipRow[] = [
-                  { label: t("Input"), value: formatTokens(entry.prompt_tokens) },
-                  ...(entry.cached_tokens > 0 ? [{ label: t("Cache"), value: formatTokens(entry.cached_tokens) }] : []),
-                  { label: t("Output"), value: isImage ? `${entry.image_count} img` : formatTokens(entry.completion_tokens) },
-                  { label: t("Total"), value: isImage ? `${entry.image_count} img` : formatTokens(totalTokens), strong: true, sep: true },
-                ]
+                const billingMode = entry.billing_mode || ((entry.credits > 0 || entry.credit_price_micro_usd_per_k > 0) ? "provider_credits" : "media")
+                const hasUnitUsage = !!media && (billingMode === "input_characters" || billingMode === "provider_credits")
+                const usageLabel = billingMode === "input_characters" ? t("Input characters") : t("Provider credits")
+                const usageSuffix = billingMode === "input_characters" ? "ch" : "cr"
+                let pricingUsageRows: TipRow[] = []
+                if (entry.pricing_usage) {
+                  try {
+                    const usage = JSON.parse(entry.pricing_usage) as Record<string, number>
+                    pricingUsageRows = Object.entries(usage).flatMap(([key, value]) => {
+                      const spec = PRICING_USAGE_LABELS[key]
+                      return spec && Number(value) > 0 ? [{ label: t(spec.label), value: `${Number(value).toLocaleString()}${spec.suffix}` }] : []
+                    })
+                  } catch { /* Older log rows do not have a unified usage snapshot. */ }
+                }
+                const tokenRows: TipRow[] = pricingUsageRows.length > 0
+                  ? pricingUsageRows
+                  : hasUnitUsage
+                  ? [
+                      { label: usageLabel, value: `${entry.credits.toLocaleString()}${entry.credits_estimated ? ` (${t("estimated")})` : ""}` },
+                      { label: t("Generated"), value: units, strong: true, sep: true },
+                    ]
+                  : [
+                      { label: t("Input"), value: formatTokens(entry.prompt_tokens) },
+                      ...(entry.cached_tokens > 0 ? [{ label: t("Cache"), value: formatTokens(entry.cached_tokens) }] : []),
+                      { label: t("Output"), value: isImage || media ? units : formatTokens(entry.completion_tokens) },
+                      { label: t("Total"), value: isImage || media ? units : formatTokens(totalTokens), strong: true, sep: true },
+                    ]
                 const modelRows: TipRow[] = [
                   { label: t("Route"), value: entry.route_name || "-" },
                   { label: t("Provider"), value: entry.provider_name || "-" },
                   { label: t("Upstream model"), value: entry.upstream_model || entry.model || "-" },
+                  ...(entry.user_group_id ? [{ label: t("User Group"), value: entry.user_group_name || `#${entry.user_group_id}` }] : []),
                 ]
+                let pricingRateRows: TipRow[] = []
+                if (entry.pricing_rates) {
+                  try {
+                    const rates = JSON.parse(entry.pricing_rates) as Record<string, number>
+                    pricingRateRows = Object.entries(rates).flatMap(([key, value]) => {
+                      const spec = PRICING_RATE_LABELS[key]
+                      return spec ? [{ label: t(spec.label), value: `${formatUnitPrice(Number(value))} ${spec.suffix}` }] : []
+                    })
+                  } catch { /* Older log rows do not have a unified rate snapshot. */ }
+                }
                 const costRows: TipRow[] = [
-                  ...(isImage
+                  ...(entry.pricing_rule
+                    ? [{ label: t("Cost rule"), value: entry.pricing_rule }]
+                    : []),
+                  ...(pricingRateRows.length > 0
+                    ? pricingRateRows
+                    : hasUnitUsage
+                    ? [{ label: t(billingMode === "input_characters" ? "Character price" : "Credits price"), value: `${formatUnitPrice(entry.credit_price_micro_usd_per_k)} / 1K` }]
+                    : isImage
                     ? [{ label: t("Image price"), value: `${formatUnitPrice(entry.image_price_micro_usd)} / img` }]
+                    : media
+                    ? [
+                        { label: media.label, value: `${formatUnitPrice(media.price)} / ${media.unit}` },
+                        { label: t("Price / s"), value: `${formatUnitPrice(media.perSecond)} / s` },
+                      ]
                     : [
                         { label: t("Input price"), value: `${formatUnitPrice(entry.input_price_micro_usd_per_m)} / M` },
                         { label: t("Output price"), value: `${formatUnitPrice(entry.output_price_micro_usd_per_m)} / M` },
                       ]),
-                  { label: t("Markup"), value: `${markup.toFixed(2)}×` },
+                  ...(entry.selling_pricing_rule
+                    ? [{ label: t("Selling rule"), value: `${entry.selling_pricing_rule}${entry.selling_pricing_params && entry.selling_pricing_params !== "{}" ? ` · ${entry.selling_pricing_params}` : ""}` }]
+                    : [{ label: t("Markup"), value: `${markup.toFixed(2)}×` }]),
+                  ...(entry.user_group_id
+                    ? [{ label: t("User group multiplier"), value: `${Number((entry.user_group_markup_bps / 10_000).toFixed(4))}×` }]
+                    : []),
                   { label: t("Provider cost"), value: formatMoney(entry.cost_micro_usd) },
                   { label: t("Charged"), value: formatMoney(entry.charged_micro_usd), strong: true, sep: true },
                 ]
@@ -206,7 +293,7 @@ export default function LogsPage() {
                   <TableCell>
                     <div className="flex items-center gap-1.5 font-medium">
                       {entry.model || entry.route_name || "-"}
-                      {entry.call_type === "image" && <Badge variant="secondary">image</Badge>}
+                      {(isImage || media) && <Badge variant="secondary">{entry.call_type}</Badge>}
                       <DetailTip title={t("Model details")} rows={modelRows} />
                     </div>
                   </TableCell>
@@ -219,8 +306,8 @@ export default function LogsPage() {
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1.5 tabular-nums">
-                      {isImage ? `${entry.image_count} img` : formatTokens(totalTokens)}
-                      <DetailTip title={t("Token breakdown")} rows={tokenRows} />
+                      {hasUnitUsage ? `${entry.credits.toLocaleString()} ${usageSuffix} · ${units}` : isImage || media ? units : formatTokens(totalTokens)}
+                      <DetailTip title={hasUnitUsage ? t("Usage breakdown") : t("Token breakdown")} rows={tokenRows} />
                     </div>
                   </TableCell>
                   <TableCell>
@@ -236,11 +323,28 @@ export default function LogsPage() {
                       <Badge variant="outline" className="text-[10px]">{entry.async ? "ASYNC" : entry.stream ? "STREAM" : "SYNC"}</Badge>
                     </div>
                   </TableCell>
-                  <TableCell>{entry.finish_reason || "-"}</TableCell>
                   <TableCell>
                     <Badge variant={entry.status === "success" ? "default" : "destructive"}>
                       {entry.status === "success" ? t("success") : t("error")}
                     </Badge>
+                  </TableCell>
+                  <TableCell>
+                    {entry.status === "error" ? (
+                      <div className="flex max-w-72 items-center gap-1.5">
+                        <span
+                          className="block truncate text-xs text-destructive"
+                          title={entry.error_message || t("Unknown error")}
+                        >
+                          {entry.error_message || t("Unknown error")}
+                        </span>
+                        <DetailTip
+                          title={t("Error details")}
+                          rows={[{ label: t("Error message"), value: entry.error_message || t("Unknown error") }]}
+                        />
+                      </div>
+                    ) : (
+                      entry.finish_reason || "-"
+                    )}
                   </TableCell>
                   <TableCell>
                     {entry.request_id

@@ -12,6 +12,7 @@ import PlaygroundPage from "@/pages/playground"
 import RedemptionCodesPage from "@/pages/billing"
 import WalletPage from "@/pages/wallet"
 import UsersPage from "@/pages/users"
+import UserGroupsPage from "@/pages/user-groups"
 import OverviewPage from "@/pages/overview"
 import DocsPage from "@/pages/docs"
 
@@ -46,6 +47,7 @@ function App() {
         <Route path="/routes" element={<RoutesPage />} />
         <Route path="/redemption-codes" element={<RedemptionCodesPage />} />
         <Route path="/users" element={<UsersPage />} />
+        <Route path="/user-groups" element={<UserGroupsPage />} />
       </Route>
     </Route>
     <Route path="*" element={<HomeRedirect />} />

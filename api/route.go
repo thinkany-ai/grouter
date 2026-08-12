@@ -24,6 +24,14 @@ type RouteRequest struct {
 	OutputPriceMicroUSDPerM      int64                `json:"output_price_micro_usd_per_m"`
 	CachedInputPriceMicroUSDPerM int64                `json:"cached_input_price_micro_usd_per_m"`
 	ImagePriceMicroUSD           int64                `json:"image_price_micro_usd"`
+	VideoPriceMicroUSD           int64                `json:"video_price_micro_usd"`
+	VideoPriceMicroUSDPerSecond  int64                `json:"video_price_micro_usd_per_second"`
+	AudioPriceMicroUSD           int64                `json:"audio_price_micro_usd"`
+	AudioPriceMicroUSDPerSecond  int64                `json:"audio_price_micro_usd_per_second"`
+	MusicPriceMicroUSD           int64                `json:"music_price_micro_usd"`
+	MusicPriceMicroUSDPerSecond  int64                `json:"music_price_micro_usd_per_second"`
+	PricingRules                 string               `json:"pricing_rules"`
+	MarkupBPS                    int                  `json:"markup_bps"`
 	Status                       *int                 `json:"status"`
 	Members                      []RouteMemberRequest `json:"members"`
 }
@@ -87,6 +95,10 @@ func CreateRoute(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid model_type: " + req.ModelType})
 		return
 	}
+	if _, err := model.ParseRoutePricingRules(req.PricingRules); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	status := 1
 	if req.Status != nil {
 		status = *req.Status
@@ -99,6 +111,14 @@ func CreateRoute(c *gin.Context) {
 		OutputPriceMicroUSDPerM:      req.OutputPriceMicroUSDPerM,
 		CachedInputPriceMicroUSDPerM: req.CachedInputPriceMicroUSDPerM,
 		ImagePriceMicroUSD:           req.ImagePriceMicroUSD,
+		VideoPriceMicroUSD:           req.VideoPriceMicroUSD,
+		VideoPriceMicroUSDPerSecond:  req.VideoPriceMicroUSDPerSecond,
+		AudioPriceMicroUSD:           req.AudioPriceMicroUSD,
+		AudioPriceMicroUSDPerSecond:  req.AudioPriceMicroUSDPerSecond,
+		MusicPriceMicroUSD:           req.MusicPriceMicroUSD,
+		MusicPriceMicroUSDPerSecond:  req.MusicPriceMicroUSDPerSecond,
+		PricingRules:                 req.PricingRules,
+		MarkupBPS:                    normalizedMarkupBPS(req.MarkupBPS),
 		Status:                       status,
 	}
 	if err := model.SaveModelRoute(route, req.buildMembers()); err != nil {
@@ -134,6 +154,10 @@ func UpdateRoute(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid model_type: " + req.ModelType})
 		return
 	}
+	if _, err := model.ParseRoutePricingRules(req.PricingRules); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	route.PublicModel = req.PublicModel
 	route.DisplayName = req.DisplayName
 	route.ModelType = modelType
@@ -141,6 +165,14 @@ func UpdateRoute(c *gin.Context) {
 	route.OutputPriceMicroUSDPerM = req.OutputPriceMicroUSDPerM
 	route.CachedInputPriceMicroUSDPerM = req.CachedInputPriceMicroUSDPerM
 	route.ImagePriceMicroUSD = req.ImagePriceMicroUSD
+	route.VideoPriceMicroUSD = req.VideoPriceMicroUSD
+	route.VideoPriceMicroUSDPerSecond = req.VideoPriceMicroUSDPerSecond
+	route.AudioPriceMicroUSD = req.AudioPriceMicroUSD
+	route.AudioPriceMicroUSDPerSecond = req.AudioPriceMicroUSDPerSecond
+	route.MusicPriceMicroUSD = req.MusicPriceMicroUSD
+	route.MusicPriceMicroUSDPerSecond = req.MusicPriceMicroUSDPerSecond
+	route.PricingRules = req.PricingRules
+	route.MarkupBPS = normalizedMarkupBPS(req.MarkupBPS)
 	if req.Status != nil {
 		route.Status = *req.Status
 	}
@@ -155,6 +187,13 @@ func UpdateRoute(c *gin.Context) {
 	}
 	route, _ = model.GetModelRouteByID(id)
 	c.JSON(http.StatusOK, gin.H{"data": route})
+}
+
+func normalizedMarkupBPS(markup int) int {
+	if markup <= 0 {
+		return 10000
+	}
+	return markup
 }
 
 func DeleteRoute(c *gin.Context) {
@@ -177,4 +216,8 @@ func validateExtraParams(raw string) bool {
 	}
 	var m map[string]any
 	return json.Unmarshal([]byte(raw), &m) == nil
+}
+
+func validatePricingRules(_ string, raw string) ([]model.PricingRule, error) {
+	return model.ParsePricingRules(raw)
 }

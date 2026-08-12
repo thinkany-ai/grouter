@@ -109,6 +109,11 @@ export default function DocsPage() {
     { id: "images-edit", label: t("Image edit (image-to-image)") },
     { id: "images-async", label: t("Async image generation") },
     { id: "images-poll", label: t("Poll an async task") },
+    { id: "videos", label: t("Video generation") },
+    { id: "videos-poll", label: t("Poll a video job") },
+    { id: "videos-content", label: t("Download a video") },
+    { id: "audio", label: t("Audio generation") },
+    { id: "music", label: t("Music generation") },
   ]
 
   const chatRequestParams: ParamRow[] = [
@@ -117,6 +122,16 @@ export default function DocsPage() {
     { name: "stream", type: "boolean", description: t("false (default) returns one JSON response; true streams SSE chunks.") },
     { name: "stream_options", type: "object", description: t('Set {"include_usage": true} to receive token usage on the final SSE chunk.') },
     { name: "temperature / top_p / max_tokens / stop", type: "—", description: t("Standard sampling parameters, forwarded to the upstream as-is.") },
+    { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and override model defaults.") },
+  ]
+
+  const imageRequestParams: ParamRow[] = [
+    { name: "model", type: "string", description: t("Public model or route name, required.") },
+    { name: "prompt", type: "string", description: t("What to generate, required.") },
+    { name: "n / size / quality / style", type: "—", description: t("Standard image parameters. They are available to model cost rules and route selling-price rules.") },
+    { name: "image", type: "string | string[]", description: t("Source image for image-to-image requests: an http(s) URL or a base64 data URI.") },
+    { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and route selling-price rules, and override model defaults.") },
+    { name: "async", type: "boolean", description: t("Run the image generation as a background task when true.") },
   ]
 
   const chatResponseFields: ParamRow[] = [
@@ -134,6 +149,67 @@ export default function DocsPage() {
     { name: "stream", type: "boolean", description: t("true streams Anthropic-native SSE events (message_start, content_block_delta, …).") },
   ]
 
+  const videoRequestParams: ParamRow[] = [
+    { name: "model", type: "string", description: t("Public model or route name, required.") },
+    { name: "prompt", type: "string", description: t("What to generate, required.") },
+    { name: "mode", type: "string", description: t("Optional compatibility discriminator. Normally omit it: any reference_*_urls field selects reference-to-video, first_image_url selects image-to-video, and a request without media inputs selects text-to-video.") },
+    { name: "duration", type: "string | number", description: t('Clip length in seconds, e.g. "8". When omitted, the selected model\'s configured duration default is used. The former seconds key is still accepted for compatibility.') },
+    { name: "size", type: "string", description: t('Frame size such as "1280x720". Translated to the aspect ratio the upstream expects.') },
+    { name: "aspect_ratio", type: "string", description: t('Provider-neutral frame ratio such as "16:9". When both size and aspect_ratio are present, aspect_ratio wins.') },
+    { name: "resolution", type: "string", description: t('Provider quality tier such as "768p" or "2K". Available to model cost and route selling-price rules, then forwarded to the provider.') },
+    { name: "first_image_url", type: "string", description: t("First frame for image-to-video: an http(s) URL or base64 data URI.") },
+    { name: "last_image_url", type: "string", description: t("Optional last frame. It requires first_image_url.") },
+    { name: "reference_image_urls", type: "string | string[]", description: t("Reference images for identity, subject, or style conditioning.") },
+    { name: "reference_audio_urls", type: "string | string[]", description: t("Reference audio for voice or sound conditioning.") },
+    { name: "reference_video_urls", type: "string | string[]", description: t("Reference videos for motion or visual conditioning. Reference fields cannot be combined with first_image_url or last_image_url.") },
+    { name: "generate_audio", type: "boolean", description: t("Ask the model to generate synchronized audio when supported. Available to model cost and route selling-price rules.") },
+    { name: "params", type: "object", description: t("Escape hatch for provider-specific inputs only. The gateway maps standard video fields and references automatically; caller values override model defaults.") },
+    { name: "async", type: "boolean", description: t("true (default) queues the job and returns immediately; false blocks until the clip is ready.") },
+    { name: "seed / n / quality / user", type: "—", description: t("Forwarded when set. Anything else a model supports can be added to the model's default params.") },
+  ]
+
+  const videoResponseFields: ParamRow[] = [
+    { name: "id", type: "string", description: t("Job id, used to poll status and download the clip.") },
+    { name: "status", type: "string", description: t("queued, in_progress, completed or failed.") },
+    { name: "progress", type: "integer", description: t("0 until the job completes, then 100.") },
+    { name: "data[].url", type: "string", description: t("Generated clips, added on completion. When storage rehosting is configured these point at your own storage.") },
+    { name: "error", type: "object", description: t("Present when status is failed: the upstream's message, error type, HTTP status and provider.") },
+  ]
+
+  // Audio and music share one request and response shape; only the models
+  // and the endpoint differ.
+  const mediaRequestParams: ParamRow[] = [
+    { name: "model", type: "string", description: t("Public model or route name, required.") },
+    { name: "prompt", type: "string", description: t("What to generate. Required unless lyrics is set.") },
+    { name: "duration", type: "string | number", description: t('Length in seconds, e.g. "30". When omitted, the selected model\'s configured duration default is used. The former seconds key is still accepted for compatibility.') },
+    { name: "lyrics", type: "string", description: t("Words for music models that take them apart from the style prompt.") },
+    { name: "instrumental", type: "boolean", description: t("Ask a music model for a track without vocals.") },
+    { name: "voice", type: "string", description: t("Speaker id for speech models.") },
+    { name: "response_format", type: "string", description: t('Output container, e.g. "mp3" or "wav", when the model supports choosing.') },
+    { name: "audio", type: "string | string[]", description: t("Reference track for continuation, cover and voice cloning: an http(s) URL or a base64 data URI.") },
+    { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and override model defaults.") },
+    { name: "async", type: "boolean", description: t("true (default) queues the job and returns immediately; false blocks until the file is ready.") },
+    { name: "seed / n / user", type: "—", description: t("Forwarded when set. Anything else a model supports can be added to the model's default params.") },
+  ]
+
+  const mediaResponseFields: ParamRow[] = [
+    { name: "id", type: "string", description: t("Job id, used to poll status and download the file.") },
+    { name: "status", type: "string", description: t("queued, in_progress, completed or failed.") },
+    { name: "progress", type: "integer", description: t("0 until the job completes, then 100.") },
+    { name: "data[].url", type: "string", description: t("Generated files, added on completion. When storage rehosting is configured these point at your own storage.") },
+    { name: "error", type: "object", description: t("Present when status is failed: the upstream's message, error type, HTTP status and provider.") },
+  ]
+
+  const speechRequestParams: ParamRow[] = [
+    { name: "model", type: "string", description: t("Public model or route name, required.") },
+    { name: "input", type: "string", description: t("Text to turn into speech, required.") },
+    { name: "voice", type: "string | object", description: t("Speaker name, id, or custom voice object, required.") },
+    { name: "response_format", type: "string", description: t('Output container, e.g. "mp3" or "wav", when the model supports choosing.') },
+    { name: "speed", type: "number", description: t("Speaking speed from 0.25 to 4.0.") },
+    { name: "instructions", type: "string", description: t("Optional direction for speaking style and delivery.") },
+    { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and override model defaults.") },
+  ]
+
   const anthropicResponseFields: ParamRow[] = [
     { name: "content[]", type: "array", description: t('Generated content blocks; text lives in content[0].text when type is "text".') },
     { name: "stop_reason", type: "string", description: t('Why generation stopped: "end_turn", "max_tokens", etc.') },
@@ -143,7 +219,7 @@ export default function DocsPage() {
   return <div className="space-y-6">
     <div>
       <h1 className="text-2xl font-bold tracking-tight">{t("API Docs")}</h1>
-      <p className="text-muted-foreground">{t("Everything the gateway exposes to your applications: authentication, chat, image generation and async tasks.")}</p>
+      <p className="text-muted-foreground">{t("Everything the gateway exposes to your applications: authentication, chat, image, video, audio and music generation, and async tasks.")}</p>
     </div>
 
     <div className="grid gap-8 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -254,6 +330,7 @@ data: {"type":"message_stop"}`} />
         </Section>
 
         <Section id="images" method="POST" path={`${baseURL}/images/generations`} title={t("Image generation")} description={t("OpenAI-compatible image generation. The response follows OpenAI's Images API; when storage rehosting is configured, returned URLs point to your own storage.")}>
+          <ParamTable title={t("Request parameters")} rows={imageRequestParams} />
           <CodeBlock code={`curl ${baseURL}/images/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "model": "your-image-model",
     "prompt": "A quiet harbor at blue hour",
@@ -320,6 +397,114 @@ data: {"type":"message_stop"}`} />
   }
 }`} />
           <p className="text-muted-foreground text-sm">{t("The error object carries the upstream's own message, error type, HTTP status (code) and the provider that produced it. When a route has several providers and all of them fail, every attempt is listed under errors.")}</p>
+        </Section>
+
+        <Section id="videos" method="POST" path={`${baseURL}/videos/generations`} title={t("Video generation")} description={t("OpenAI-compatible video endpoint, served by fal, Replicate, Kie and APIMart models. Creation is asynchronous by default — the job comes back immediately and you poll it — because rendering takes minutes. Pass async: false to block until the clip is ready and receive the completed object in one call.")}>
+          <ParamTable title={t("Request parameters")} rows={videoRequestParams} />
+          <CodeBlock code={`curl ${baseURL}/videos/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "model": "your-video-model",
+    "prompt": "A slow drone shot over a misty forest at dawn",
+    "duration": "8",
+    "size": "1280x720",
+    "resolution": "2K"
+  }'`} />
+          <CodeBlock label={t("Response")} code={`{
+  "id": "video_1a2b3c4d5e6f7a8b9c0d1e2f",
+  "object": "video",
+  "model": "your-video-model",
+  "status": "queued",
+  "progress": 0,
+  "created_at": 1753420000,
+  "seconds": "8",
+  "size": "1280x720"
+}`} />
+          <CodeBlock label={t("Image-to-video request")} code={`curl ${baseURL}/videos/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "model": "your-video-model",
+    "prompt": "The camera pulls back slowly",
+    "first_image_url": "https://example.com/first-frame.png",
+    "last_image_url": "https://example.com/last-frame.png"
+  }'`} />
+          <CodeBlock label={t("Reference-to-video request")} code={`curl ${baseURL}/videos/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "model": "your-video-model",
+    "prompt": "Keep the character identity and clothing",
+    "reference_image_urls": [
+      "https://example.com/character-front.png",
+      "https://example.com/character-side.png"
+    ],
+    "reference_audio_urls": "https://example.com/voice.mp3",
+    "reference_video_urls": ["https://example.com/motion-reference.mp4"]
+  }'`} />
+          <ParamTable title={t("Response fields")} rows={videoResponseFields} />
+        </Section>
+
+        <Section id="videos-poll" method="GET" path={`${baseURL}/videos/generations/{id}`} title={t("Poll a video job")} description={t("Status moves from queued to in_progress, then completed or failed. On completion the clips are listed under data; jobs are only visible to the user that created them. GET /videos/generations lists your recent jobs and DELETE /videos/generations/{id} forgets one.")}>
+          <CodeBlock code={`curl ${baseURL}/videos/generations/video_1a2b3c4d5e6f7a8b9c0d1e2f \\\n  -H "Authorization: Bearer $API_KEY"`} />
+          <CodeBlock label={t("Response (completed)")} code={`{
+  "id": "video_1a2b3c4d5e6f7a8b9c0d1e2f",
+  "object": "video",
+  "model": "your-video-model",
+  "status": "completed",
+  "progress": 100,
+  "created_at": 1753420000,
+  "completed_at": 1753420185,
+  "seconds": "8",
+  "data": [{ "url": "https://cdn.example.com/v/abc.mp4" }]
+}`} />
+        </Section>
+
+        <Section id="videos-content" method="GET" path={`${baseURL}/videos/generations/{id}/content`} title={t("Download a video")} description={t("Streams the finished clip's bytes, which is what OpenAI's SDKs fetch. Range requests are forwarded, so players can seek. The URL under data works just as well when you would rather link straight to the file.")}>
+          <CodeBlock code={`curl ${baseURL}/videos/generations/video_1a2b3c4d5e6f7a8b9c0d1e2f/content \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -o clip.mp4`} />
+        </Section>
+
+        <Section id="speech" method="POST" path={`${baseURL}/audio/speech`} title={t("Speech generation")} description={t("Synchronous text-to-speech compatible with OpenAI clients. The response is the audio file itself, not a generation job.")}>
+          <ParamTable title={t("Request parameters")} rows={speechRequestParams} />
+          <CodeBlock code={`curl ${baseURL}/audio/speech \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "model": "your-tts-model",
+    "input": "Hello from gRouter.",
+    "voice": "alloy",
+    "response_format": "mp3"
+  }' \\\n  --output speech.mp3`} />
+        </Section>
+
+        <Section id="audio" method="POST" path={`${baseURL}/audios/generations`} title={t("Audio generation")} description={t("Speech, sound effects and ambience, served by fal, Replicate, Kie, MiniMax and ElevenLabs models. The endpoint works exactly like the videos one: creation is asynchronous by default, async: false blocks until the file is ready, GET and DELETE on /audios/generations/{id} poll and forget a job, and /content streams the bytes.")}>
+          <ParamTable title={t("Request parameters")} rows={mediaRequestParams} />
+          <CodeBlock code={`curl ${baseURL}/audios/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "model": "your-audio-model",
+    "prompt": "Gentle ocean waves on a quiet beach",
+    "duration": "10"
+  }'`} />
+          <CodeBlock label={t("Response (completed)")} code={`{
+  "id": "audiogen_1a2b3c4d5e6f7a8b9c0d1e2f",
+  "object": "audio.generation",
+  "model": "your-audio-model",
+  "status": "completed",
+  "progress": 100,
+  "created_at": 1753420000,
+  "completed_at": 1753420042,
+  "seconds": "10",
+  "data": [{ "url": "https://cdn.example.com/a/abc.mp3" }]
+}`} />
+          <ParamTable title={t("Response fields")} rows={mediaResponseFields} />
+        </Section>
+
+        <Section id="music" method="POST" path={`${baseURL}/music`} title={t("Music generation")} description={t("Music models such as Suno on Kie, minimax-music on fal, and MiniMax's and ElevenLabs' own endpoints. Same shape as audio generation, with lyrics and instrumental for models that separate the words from the style prompt. Poll with GET /music/{id} and stream the track from /music/{id}/content.")}>
+          <CodeBlock code={`curl ${baseURL}/music \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "model": "your-music-model",
+    "prompt": "Upbeat lo-fi hip hop with a warm Rhodes piano",
+    "lyrics": "[verse]\\nCity lights blur past the window",
+    "duration": "30"
+  }'`} />
+          <CodeBlock label={t("Response (completed)")} code={`{
+  "id": "musicgen_1a2b3c4d5e6f7a8b9c0d1e2f",
+  "object": "music.generation",
+  "model": "your-music-model",
+  "status": "completed",
+  "progress": 100,
+  "created_at": 1753420000,
+  "completed_at": 1753420120,
+  "seconds": "30",
+  "data": [{ "url": "https://cdn.example.com/m/abc.mp3" }]
+}`} />
         </Section>
       </div>
     </div>

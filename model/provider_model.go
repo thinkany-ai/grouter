@@ -13,10 +13,38 @@ import (
 const (
 	ModelTypeChat  = "chat"
 	ModelTypeImage = "image"
+	ModelTypeVideo = "video"
+	// ModelTypeAudio is generic audio generation (speech, sound effects,
+	// ambience); ModelTypeMusic is music generation. Both produce hosted
+	// files through the async task API, and both price per generated file
+	// plus per second of output.
+	ModelTypeAudio = "audio"
+	ModelTypeMusic = "music"
+)
+
+// Media billing modes describe where an audio/music model's provider-cost
+// usage comes from. The unit-priced modes both store a USD-per-1K rate in
+// CreditPriceMicroUSDPerK; they differ in where the quantity comes from.
+const (
+	BillingModeMedia           = "media"
+	BillingModeInputCharacters = "input_characters"
+	BillingModeProviderCredits = "provider_credits"
 )
 
 func IsValidModelType(t string) bool {
-	return t == ModelTypeChat || t == ModelTypeImage
+	switch t {
+	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic:
+		return true
+	}
+	return false
+}
+
+func IsValidBillingMode(mode string) bool {
+	switch mode {
+	case BillingModeMedia, BillingModeInputCharacters, BillingModeProviderCredits:
+		return true
+	}
+	return false
 }
 
 // ProviderModel is one atomic model: a concrete upstream model on a concrete
@@ -36,23 +64,56 @@ type ProviderModel struct {
 	// predates this field and now holds the optional DisplayName). Enabled
 	// models are directly callable by this name unless an enabled route with
 	// the same public name takes precedence.
-	Name                    string `json:"name" gorm:"column:model_name;size:255;not null;uniqueIndex:idx_provider_model_name"`
-	DisplayName             string `json:"display_name" gorm:"column:name;size:255"` // optional human-friendly label
-	UpstreamModel           string `json:"upstream_model" gorm:"size:255;not null"`
-	// EditUpstreamModel is the upstream model used for image edit requests
-	// (image-to-image) when the provider splits the two modes into separate
-	// model ids (e.g. fal's "openai/gpt-image-2/edit"). Empty means the
-	// provider serves edits with the same model on its edits endpoint.
-	EditUpstreamModel string `json:"edit_upstream_model" gorm:"size:255"`
+	Name          string `json:"name" gorm:"column:model_name;size:255;not null;uniqueIndex:idx_provider_model_name"`
+	DisplayName   string `json:"display_name" gorm:"column:name;size:255"` // optional human-friendly label
+	UpstreamModel string `json:"upstream_model" gorm:"size:255;not null"`
+	// EditUpstreamModel is the upstream model used when the request carries
+	// source images and the provider splits that mode into a separate model id:
+	// image-to-image for image models (e.g. fal's "openai/gpt-image-2/edit"),
+	// image-to-video for video models (e.g. fal's
+	// "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"), audio-to-audio for
+	// audio and music models that split continuation/cover into their own id.
+	// Empty means the same model serves both modes.
+	EditUpstreamModel       string `json:"edit_upstream_model" gorm:"size:255"`
 	ModelType               string `json:"model_type" gorm:"size:32;not null;default:chat;index"`
 	InputPriceMicroUSDPerM  int64  `json:"input_price_micro_usd_per_m" gorm:"not null;default:0"`
 	OutputPriceMicroUSDPerM int64  `json:"output_price_micro_usd_per_m" gorm:"not null;default:0"`
 	// Cache-hit input price; 0 means not configured (cached tokens are then
 	// billed at the full input price)
-	CachedInputPriceMicroUSDPerM int64  `json:"cached_input_price_micro_usd_per_m" gorm:"not null;default:0"`
-	ImagePriceMicroUSD           int64  `json:"image_price_micro_usd" gorm:"not null;default:0"`
-	ExtraParams                  string `json:"extra_params" gorm:"type:text"` // JSON object merged into the upstream request body
-	Status                       int    `json:"status" gorm:"not null;default:1;index"`
+	CachedInputPriceMicroUSDPerM int64 `json:"cached_input_price_micro_usd_per_m" gorm:"not null;default:0"`
+	ImagePriceMicroUSD           int64 `json:"image_price_micro_usd" gorm:"not null;default:0"`
+	// Video cost is the sum of both fields: a flat price per generated clip
+	// plus a price per second of output. Providers price either way (per clip
+	// for fixed-length models, per second for Veo/Kling-style ones), so a
+	// model normally sets just one of them.
+	VideoPriceMicroUSD          int64 `json:"video_price_micro_usd" gorm:"not null;default:0"`
+	VideoPriceMicroUSDPerSecond int64 `json:"video_price_micro_usd_per_second" gorm:"not null;default:0"`
+	// Audio and music cost, priced like video: a flat price per generated
+	// file plus a price per second of output. A model normally sets one.
+	AudioPriceMicroUSD          int64 `json:"audio_price_micro_usd" gorm:"not null;default:0"`
+	AudioPriceMicroUSDPerSecond int64 `json:"audio_price_micro_usd_per_second" gorm:"not null;default:0"`
+	MusicPriceMicroUSD          int64 `json:"music_price_micro_usd" gorm:"not null;default:0"`
+	MusicPriceMicroUSDPerSecond int64 `json:"music_price_micro_usd_per_second" gorm:"not null;default:0"`
+	// BillingMode selects per-file/per-second pricing, locally counted input
+	// characters, or provider-reported credits.
+	BillingMode string `json:"billing_mode" gorm:"size:32;not null;default:media"`
+	// CreditPriceMicroUSDPerK converts the selected character/credit quantity
+	// into dollars. The historical field name is retained for compatibility;
+	// BillingMode determines its unit.
+	CreditPriceMicroUSDPerK int64 `json:"credit_price_micro_usd_per_k" gorm:"not null;default:0"`
+	// PricingRules is the ordered, unified request-variant configuration used
+	// by every model family. A rule matches effective request parameters, picks
+	// a provider endpoint and model-owned overrides, then combines additive,
+	// optionally conditional charges per request, output, second, token,
+	// character, provider credit, or parameter-array item. The scalar columns
+	// remain as a legacy fallback.
+	PricingRules string `json:"pricing_rules" gorm:"type:text"`
+	// UpstreamVariants is the video-only predecessor of request-variant rules.
+	// It remains readable for compatibility; the model panel migrates it into
+	// PricingRules and clears it on the next save.
+	UpstreamVariants string `json:"upstream_variants" gorm:"type:text"`
+	ExtraParams      string `json:"extra_params" gorm:"type:text"` // JSON defaults; explicit caller params win
+	Status           int    `json:"status" gorm:"not null;default:1;index"`
 	// Shared is reserved for the community supply pool: a user-owned model
 	// that opts in can be attached to platform routes and earn payouts.
 	Shared    bool      `json:"shared" gorm:"not null;default:false;index"`
@@ -74,6 +135,9 @@ func (ProviderModel) TableName() string { return "provider_models" }
 func (m *ProviderModel) BeforeCreate(tx *gorm.DB) error {
 	if m.ModelType == "" {
 		m.ModelType = ModelTypeChat
+	}
+	if m.BillingMode == "" {
+		m.BillingMode = BillingModeMedia
 	}
 	if m.MarkupBPS == 0 {
 		m.MarkupBPS = 10000

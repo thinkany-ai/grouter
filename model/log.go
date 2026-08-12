@@ -18,14 +18,38 @@ type CallLog struct {
 	ApiKeyID                     int       `json:"api_key_id" gorm:"index"`
 	ApiKeyName                   string    `json:"api_key_name" gorm:"size:128"`
 	AppName                      string    `json:"app_name" gorm:"size:128"`
-	AppURL                       string    `json:"app_url" gorm:"size:512"` // from X-App-URL or Referer
-	Async                        bool      `json:"async" gorm:"not null;default:false"` // served as a background task (async: true)
-	CallType                     string    `json:"call_type" gorm:"size:32;index;default:chat"` // "chat" or "image"
-	RequestID                    string    `json:"request_id" gorm:"size:64;index"` // client-provided X-Request-Id or generated
+	AppURL                       string    `json:"app_url" gorm:"size:512"`                     // from X-App-URL or Referer
+	Async                        bool      `json:"async" gorm:"not null;default:false"`         // served as a background task (async: true)
+	CallType                     string    `json:"call_type" gorm:"size:32;index;default:chat"` // "chat", "image", "video", "audio" or "music"
+	RequestID                    string    `json:"request_id" gorm:"size:64;index"`             // client-provided X-Request-Id or generated
 	Stream                       bool      `json:"stream"`
 	FirstTokenMs                 int64     `json:"first_token_ms"` // time to first streamed byte; 0 for non-streaming
 	ImageCount                   int       `json:"image_count"`
 	ImagePriceMicroUSD           int64     `json:"image_price_micro_usd"`
+	VideoCount                   int       `json:"video_count"`
+	VideoSeconds                 float64   `json:"video_seconds"` // total duration of the generated clips
+	VideoPriceMicroUSD           int64     `json:"video_price_micro_usd"`
+	VideoPriceMicroUSDPerSecond  int64     `json:"video_price_micro_usd_per_second"`
+	PricingRule                  string    `json:"pricing_rule" gorm:"size:128"`
+	PricingParams                string    `json:"pricing_params" gorm:"type:text"`
+	PricingRates                 string    `json:"pricing_rates" gorm:"type:text"`
+	PricingUsage                 string    `json:"pricing_usage" gorm:"type:text"`
+	SellingPricingRule           string    `json:"selling_pricing_rule" gorm:"size:128"`
+	SellingPricingParams         string    `json:"selling_pricing_params" gorm:"type:text"`
+	SellingPricingRates          string    `json:"selling_pricing_rates" gorm:"type:text"`
+	SellingPricingUsage          string    `json:"selling_pricing_usage" gorm:"type:text"`
+	AudioCount                   int       `json:"audio_count"`
+	AudioSeconds                 float64   `json:"audio_seconds"` // total duration of the generated audio
+	AudioPriceMicroUSD           int64     `json:"audio_price_micro_usd"`
+	AudioPriceMicroUSDPerSecond  int64     `json:"audio_price_micro_usd_per_second"`
+	MusicCount                   int       `json:"music_count"`
+	MusicSeconds                 float64   `json:"music_seconds"` // total duration of the generated tracks
+	MusicPriceMicroUSD           int64     `json:"music_price_micro_usd"`
+	MusicPriceMicroUSDPerSecond  int64     `json:"music_price_micro_usd_per_second"`
+	BillingMode                  string    `json:"billing_mode" gorm:"size:32"`
+	Credits                      int       `json:"credits"` // billable characters/credits; unit is selected by BillingMode
+	CreditsEstimated             bool      `json:"credits_estimated"`
+	CreditPriceMicroUSDPerK      int64     `json:"credit_price_micro_usd_per_k"`
 	PromptTokens                 int       `json:"prompt_tokens"`
 	CachedTokens                 int       `json:"cached_tokens"` // prompt tokens served from upstream cache
 	CompletionTokens             int       `json:"completion_tokens"`
@@ -34,6 +58,9 @@ type CallLog struct {
 	CachedInputPriceMicroUSDPerM int64     `json:"cached_input_price_micro_usd_per_m"`
 	OutputPriceMicroUSDPerM      int64     `json:"output_price_micro_usd_per_m"`
 	MarkupBPS                    int       `json:"markup_bps"`
+	UserGroupID                  int       `json:"user_group_id" gorm:"index"`
+	UserGroupName                string    `json:"user_group_name" gorm:"size:128"`
+	UserGroupMarkupBPS           int       `json:"user_group_markup_bps"`
 	CostMicroUSD                 int64     `json:"cost_micro_usd"`
 	ChargedMicroUSD              int64     `json:"charged_micro_usd"`
 	DurationMs                   int64     `json:"duration_ms"`
@@ -50,16 +77,28 @@ func (CallLog) TableName() string {
 
 func CreateCallLog(l *CallLog) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
+		var apiKey ApiKey
+		if l.ApiKeyID > 0 {
+			if err := tx.Select("user_id").First(&apiKey, l.ApiKeyID).Error; err != nil {
+				return err
+			}
+			policy, err := getUserAccessPolicy(tx, apiKey.UserID)
+			if err != nil {
+				return err
+			}
+			l.UserGroupID = policy.UserGroupID
+			l.UserGroupName = policy.UserGroupName
+			l.UserGroupMarkupBPS = policy.MarkupBPS
+			l.ChargedMicroUSD = ApplyUserGroupMarkup(l.ChargedMicroUSD, policy.MarkupBPS)
+		} else {
+			l.UserGroupMarkupBPS = DefaultMarkupBPS
+		}
+
 		if err := tx.Create(l).Error; err != nil {
 			return err
 		}
 		if l.ApiKeyID <= 0 || l.ChargedMicroUSD <= 0 {
 			return nil
-		}
-
-		var apiKey ApiKey
-		if err := tx.Select("user_id").First(&apiKey, l.ApiKeyID).Error; err != nil {
-			return err
 		}
 		wallet, err := ensureWallet(tx, apiKey.UserID)
 		if err != nil {

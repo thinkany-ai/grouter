@@ -118,7 +118,7 @@ func TestMergeExtraParams(t *testing.T) {
 	if err := json.Unmarshal(merged, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m["image_size"] != "square_hd" || m["prompt"] != "override" || m["model"] != "m" {
+	if m["image_size"] != "square_hd" || m["prompt"] != "p" || m["model"] != "m" {
 		t.Errorf("merge wrong: %v", m)
 	}
 	if out := mergeExtraParams(body, nil); string(out) != string(body) {

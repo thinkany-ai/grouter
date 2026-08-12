@@ -28,6 +28,11 @@ func SessionAuth() gin.HandlerFunc {
 		c.Set("user_name", user.Name)
 		c.Set("is_admin", user.IsAdmin)
 		c.Set("current_user", user)
+		if err := setUserAccessPolicy(c, user.ID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load user access policy"})
+			c.Abort()
+			return
+		}
 		c.Next()
 	}
 }
@@ -75,8 +80,38 @@ func TokenAuth() gin.HandlerFunc {
 		c.Set("token_id", token.ID)
 		c.Set("token_name", token.Name)
 		c.Set("user_id", token.UserID)
+		if err := setUserAccessPolicy(c, token.UserID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": map[string]string{"message": "failed to load user access policy", "type": "server_error"}})
+			c.Abort()
+			return
+		}
 		c.Next()
 	}
+}
+
+func setUserAccessPolicy(c *gin.Context, userID int) error {
+	policy, err := model.GetUserAccessPolicy(userID)
+	if err != nil {
+		return err
+	}
+	c.Set("model_access_restricted", policy.Restricted)
+	c.Set("allowed_models", policy.AllowedModels)
+	c.Set("user_group_id", policy.UserGroupID)
+	c.Set("user_group_name", policy.UserGroupName)
+	c.Set("user_group_markup_bps", policy.MarkupBPS)
+	return nil
+}
+
+func requestAllowsModel(c *gin.Context, name string) bool {
+	if !c.GetBool("model_access_restricted") {
+		return true
+	}
+	allowed, ok := c.Get("allowed_models")
+	if !ok {
+		return false
+	}
+	models, ok := allowed.(map[string]bool)
+	return ok && models[name]
 }
 
 func extractBearerToken(c *gin.Context) string {

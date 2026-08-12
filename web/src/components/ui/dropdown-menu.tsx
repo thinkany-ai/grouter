@@ -12,7 +12,13 @@ const DropdownMenuContext = React.createContext<DropdownMenuContextValue>({
   setOpen: () => {},
 })
 
-function DropdownMenu({ children }: { children: React.ReactNode }) {
+function DropdownMenu({
+  children,
+  className,
+}: {
+  children: React.ReactNode
+  className?: string
+}) {
   const [open, setOpen] = React.useState(false)
 
   React.useEffect(() => {
@@ -36,7 +42,7 @@ function DropdownMenu({ children }: { children: React.ReactNode }) {
 
   return (
     <DropdownMenuContext.Provider value={{ open, setOpen }}>
-      <div className="relative inline-block" data-dropdown-menu>
+      <div className={cn("relative inline-block", className)} data-dropdown-menu>
         {children}
       </div>
     </DropdownMenuContext.Provider>
@@ -65,9 +71,13 @@ function DropdownMenuTrigger({
 function DropdownMenuContent({
   className,
   align = "start",
+  side = "bottom",
   children,
   ...props
-}: React.HTMLAttributes<HTMLDivElement> & { align?: "start" | "end" | "center" }) {
+}: React.HTMLAttributes<HTMLDivElement> & {
+  align?: "start" | "end" | "center"
+  side?: "top" | "bottom"
+}) {
   const { open } = React.useContext(DropdownMenuContext)
 
   if (!open) return null
@@ -75,7 +85,9 @@ function DropdownMenuContent({
   return (
     <div
       className={cn(
-        "absolute top-full z-50 mt-1 min-w-[8rem] overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md",
+        "absolute z-50 min-w-[8rem] overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md",
+        side === "bottom" && "top-full mt-1",
+        side === "top" && "bottom-full mb-1",
         align === "end" && "right-0",
         align === "center" && "left-1/2 -translate-x-1/2",
         align === "start" && "left-0",
@@ -90,6 +102,7 @@ function DropdownMenuContent({
 
 function DropdownMenuItem({
   className,
+  onClick,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
   const { setOpen } = React.useContext(DropdownMenuContext)
@@ -100,7 +113,7 @@ function DropdownMenuItem({
         className
       )}
       onClick={(e) => {
-        props.onClick?.(e)
+        onClick?.(e)
         setOpen(false)
       }}
       {...props}

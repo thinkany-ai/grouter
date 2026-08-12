@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react"
 import { Outlet, NavLink, useNavigate } from "react-router"
 import { useAuth } from "@/lib/auth"
-import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, LayoutDashboard, BookOpen } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, UserRoundCog, LayoutDashboard, BookOpen } from "lucide-react"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { SettingsDialog } from "@/components/settings-dialog"
 import { useI18n } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
@@ -21,6 +27,7 @@ export function Layout() {
   const { t } = useI18n()
   const [collapsed, setCollapsed] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const userInitials = user?.username.trim().slice(0, 2).toUpperCase() || "?"
 
   useEffect(() => {
     if (!loading && !isAuthenticated) {
@@ -71,6 +78,10 @@ export function Layout() {
               <Users className="size-4 shrink-0" />
               {!collapsed && t("Users")}
             </NavLink>
+            <NavLink to="/user-groups" className={navItemClass} title={t("User Groups")}>
+              <UserRoundCog className="size-4 shrink-0" />
+              {!collapsed && t("User Groups")}
+            </NavLink>
             <NavLink to="/redemption-codes" className={navItemClass} title="Redemption Codes">
               <TicketPercent className="size-4 shrink-0" />
               {!collapsed && t("Redemption Codes")}
@@ -104,22 +115,47 @@ export function Layout() {
           </NavLink>
         </nav>
         <div className="p-3">
-          <Button variant="ghost" size="sm" className={cn("mb-1 w-full gap-2 text-muted-foreground hover:text-foreground", collapsed ? "justify-center px-0" : "justify-start")} onClick={() => setSettingsOpen(true)} title={t("Settings")}>
-            <Settings className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>{t("Settings")}</span>}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className={cn("w-full gap-2 text-muted-foreground hover:text-foreground", collapsed ? "justify-center px-0" : "justify-start")}
-            onClick={() => {
-              void logout().then(() => navigate("/login", { replace: true }))
-            }}
-            title={t("Log out")}
-          >
-            <LogOut className="h-4 w-4 shrink-0" />
-            {!collapsed && <span className="min-w-0"><span className="block truncate">{user?.username}</span><span className="block text-[10px] font-normal opacity-65">{t("Log out")}</span></span>}
-          </Button>
+          <DropdownMenu className="block w-full">
+            <DropdownMenuTrigger
+              className={cn(
+                "flex h-10 w-full items-center gap-2.5 rounded-lg p-1.5 text-left text-sm font-medium text-sidebar-foreground outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring/40",
+                collapsed && "justify-center"
+              )}
+              aria-label={user?.username}
+              title={collapsed ? user?.username : undefined}
+            >
+              <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-[10px] font-semibold tracking-wide text-primary">
+                {userInitials}
+              </span>
+              {!collapsed && <span className="min-w-0 flex-1 truncate">{user?.username}</span>}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              side="top"
+              align="start"
+              className="mb-2 w-[220px] rounded-xl border-sidebar-border bg-popover p-1.5 shadow-[0_12px_32px_oklch(0_0_0/0.12)]"
+            >
+              <div className="flex items-center gap-2.5 px-2 py-1.5">
+                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/15 text-[9px] font-semibold tracking-wide text-primary">
+                  {userInitials}
+                </span>
+                <span className="min-w-0 truncate text-sm font-medium">{user?.username}</span>
+              </div>
+              <DropdownMenuSeparator className="my-1.5 bg-border" />
+              <DropdownMenuItem className="gap-2.5 rounded-md py-2" onClick={() => setSettingsOpen(true)}>
+                <Settings className="size-4 text-muted-foreground" />
+                <span>{t("Settings")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="gap-2.5 rounded-md py-2"
+                onClick={() => {
+                  void logout().then(() => navigate("/login", { replace: true }))
+                }}
+              >
+                <LogOut className="size-4 text-muted-foreground" />
+                <span>{t("Log out")}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </aside>
       <main className="relative flex-1 overflow-auto bg-background">

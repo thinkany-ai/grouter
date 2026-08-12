@@ -14,6 +14,7 @@ type playgroundModel struct {
 }
 
 func ListPlaygroundModels(c *gin.Context) {
+	includeAll := c.GetBool("is_admin") && c.Query("all") == "true"
 	routes, err := model.GetAllModelRoutes()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -27,13 +28,13 @@ func ListPlaygroundModels(c *gin.Context) {
 	seen := map[string]bool{}
 	result := make([]playgroundModel, 0)
 	for _, route := range routes {
-		if route.Status == 1 && route.PublicModel != "" && !seen[route.PublicModel] {
+		if route.PublicModel != "" && !seen[route.PublicModel] && (includeAll || route.Status == 1 && requestAllowsModel(c, route.PublicModel)) {
 			seen[route.PublicModel] = true
 			result = append(result, playgroundModel{Name: route.PublicModel, Type: route.ModelType, Source: "route"})
 		}
 	}
 	for _, item := range models {
-		if item.Status == 1 && item.Provider.Status == 1 && item.Name != "" && !seen[item.Name] {
+		if item.Name != "" && !seen[item.Name] && (includeAll || item.Status == 1 && item.Provider.Status == 1 && requestAllowsModel(c, item.Name)) {
 			seen[item.Name] = true
 			result = append(result, playgroundModel{Name: item.Name, Type: item.ModelType, Source: "model"})
 		}

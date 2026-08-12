@@ -23,6 +23,8 @@ const (
 	ProviderTypeGLM        = 10
 	ProviderTypeKie        = 11
 	ProviderTypeAPIMart    = 12
+	ProviderTypeReplicate  = 13
+	ProviderTypeElevenLabs = 14
 )
 
 // API types (wire protocol)
@@ -173,6 +175,10 @@ func (p *Provider) DefaultBaseURL() string {
 		return "https://api.kie.ai"
 	case ProviderTypeAPIMart:
 		return "https://api.apimart.ai"
+	case ProviderTypeReplicate:
+		return "https://api.replicate.com"
+	case ProviderTypeElevenLabs:
+		return "https://api.elevenlabs.io"
 	default:
 		return p.BaseURL
 	}
@@ -247,6 +253,10 @@ func ProviderTypeName(t int) string {
 		return "Kie"
 	case ProviderTypeAPIMart:
 		return "APIMart"
+	case ProviderTypeReplicate:
+		return "Replicate"
+	case ProviderTypeElevenLabs:
+		return "ElevenLabs"
 	default:
 		return "Unknown"
 	}

@@ -55,18 +55,34 @@ export default function OverviewPage() {
   const selectedKey = apiKeys.find((key) => String(key.id) === selectedKeyID)
   const model = models.find((item) => item.name === selectedModel)
   const isImage = model?.type === "image"
-  // Image generation only exists on the OpenAI surface
-  const protocol: ApiProtocol = isImage ? "openai" : protocolChoice
+  const isVideo = model?.type === "video"
+  const isAudio = model?.type === "audio"
+  const isMusic = model?.type === "music"
+  // Audio and music have no OpenAI SDK method, so their samples call the
+  // gateway's endpoints over plain HTTP; jobPath is the collection they poll.
+  const jobPath = isAudio ? "audios/generations" : isMusic ? "music" : ""
+  const isMedia = isImage || isVideo || isAudio || isMusic
+  // Media generation only exists on the OpenAI surface
+  const protocol: ApiProtocol = isMedia ? "openai" : protocolChoice
   const activeBaseURL = protocol === "anthropic" ? anthropicBaseURL : baseURL
+  const mediaPath = isImage ? "images/generations" : isVideo ? "videos/generations" : jobPath || "chat/completions"
   const endpoint = protocol === "anthropic"
     ? `${anthropicBaseURL}/v1/messages`
-    : `${baseURL}/${isImage ? "images/generations" : "chat/completions"}`
+    : `${baseURL}/${mediaPath}`
   const chatModel = selectedModel || "your-model"
+  const videoModel = selectedModel || "your-video-model"
+  const jobModel = selectedModel || (isMusic ? "your-music-model" : "your-audio-model")
+  const jobPrompt = isMusic ? "Upbeat lo-fi hip hop with a warm Rhodes piano" : "Gentle ocean waves on a quiet beach"
+  const jobSeconds = isMusic ? "30" : "10"
   const payload = protocol === "anthropic"
     ? { model: chatModel, max_tokens: 1024, messages: [{ role: "user", content: "Why is the sky blue?" }] }
     : isImage
       ? { model: selectedModel || "your-image-model", prompt: "A quiet harbor at blue hour", size: "1024x1024" }
-      : { model: chatModel, messages: [{ role: "user", content: "Why is the sky blue?" }], stream: false }
+      : isVideo
+        ? { model: videoModel, prompt: "A slow drone shot over a misty forest at dawn", duration: "8", size: "1280x720" }
+        : jobPath
+          ? { model: jobModel, prompt: jobPrompt, duration: jobSeconds }
+          : { model: chatModel, messages: [{ role: "user", content: "Why is the sky blue?" }], stream: false }
   const payloadJSON = JSON.stringify(payload, null, 2)
   const key = selectedKey?.key ?? "YOUR_API_KEY"
 
@@ -100,7 +116,24 @@ const response = await client.messages.create({
 console.log(response.content[0].text);`,
   }) : ({
     curl: `curl ${endpoint} \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '${payloadJSON}'`,
-    python: `from openai import OpenAI
+    python: jobPath ? `import time
+
+import requests
+
+BASE_URL = "${baseURL}"
+headers = {"Authorization": "Bearer ${key}"}
+
+job = requests.post(
+    f"{BASE_URL}/${jobPath}",
+    headers=headers,
+    json={"model": "${jobModel}", "prompt": "${jobPrompt}", "duration": "${jobSeconds}"},
+).json()
+
+# Creation is asynchronous: poll until the file is ready
+while job["status"] in ("queued", "in_progress"):
+    time.sleep(5)
+    job = requests.get(f"{BASE_URL}/${jobPath}/{job['id']}", headers=headers).json()
+print(job["data"][0]["url"])` : `${isVideo ? "import time\n\n" : ""}from openai import OpenAI
 
 client = OpenAI(
     api_key="${key}",
@@ -110,12 +143,39 @@ client = OpenAI(
 ${isImage ? `response = client.images.generate(
     model="${selectedModel || "your-image-model"}",
     prompt="A quiet harbor at blue hour",
-)` : `response = client.chat.completions.create(
+)` : isVideo ? `video = client.videos.create(
+    model="${videoModel}",
+    prompt="A slow drone shot over a misty forest at dawn",
+    extra_body={"duration": "8"},
+)
+
+# Creation is asynchronous: poll until the clip is ready
+while video.status in ("queued", "in_progress"):
+    time.sleep(5)
+    video = client.videos.retrieve(video.id)
+print(video.data[0]["url"])` : `response = client.chat.completions.create(
     model="${chatModel}",
     messages=[{"role": "user", "content": "Why is the sky blue?"}],
 )
 print(response.choices[0].message.content)`}`,
-    node: `import OpenAI from "openai";
+    node: jobPath ? `const BASE_URL = "${baseURL}";
+const headers = {
+  Authorization: "Bearer ${key}",
+  "Content-Type": "application/json",
+};
+
+let job = await (await fetch(\`\${BASE_URL}/${jobPath}\`, {
+  method: "POST",
+  headers,
+  body: JSON.stringify({ model: "${jobModel}", prompt: "${jobPrompt}", duration: "${jobSeconds}" }),
+})).json();
+
+// Creation is asynchronous: poll until the file is ready
+while (job.status === "queued" || job.status === "in_progress") {
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  job = await (await fetch(\`\${BASE_URL}/${jobPath}/\${job.id}\`, { headers })).json();
+}
+console.log(job.data[0].url);` : `import OpenAI from "openai";
 
 const client = new OpenAI({
   apiKey: "${key}",
@@ -125,12 +185,23 @@ const client = new OpenAI({
 ${isImage ? `const response = await client.images.generate({
   model: "${selectedModel || "your-image-model"}",
   prompt: "A quiet harbor at blue hour",
-});` : `const response = await client.chat.completions.create({
+});` : isVideo ? `let video = await client.videos.create({
+  model: "${videoModel}",
+  prompt: "A slow drone shot over a misty forest at dawn",
+  extra_body: { duration: "8" },
+});
+
+// Creation is asynchronous: poll until the clip is ready
+while (video.status === "queued" || video.status === "in_progress") {
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  video = await client.videos.retrieve(video.id);
+}
+console.log(video.data[0].url);` : `const response = await client.chat.completions.create({
   model: "${chatModel}",
   messages: [{ role: "user", content: "Why is the sky blue?" }],
 });
 console.log(response.choices[0].message.content);`}`,
-  }), [anthropicBaseURL, baseURL, chatModel, endpoint, isImage, key, payloadJSON, protocol, selectedModel])
+  }), [anthropicBaseURL, baseURL, chatModel, endpoint, isImage, isVideo, jobModel, jobPath, jobPrompt, jobSeconds, key, payloadJSON, protocol, selectedModel, videoModel])
 
   const example = examples[language]
   const [prevExample, setPrevExample] = useState(example)
@@ -182,7 +253,7 @@ console.log(response.choices[0].message.content);`}`,
         <div className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex w-fit rounded-lg border bg-background p-1">{([['curl', 'cURL'], ['python', 'Python'], ['node', 'Node.js']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setLanguage(value)} className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${language === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
           <div className="flex items-center gap-3">
-            <div className="flex w-fit rounded-lg border bg-background p-1">{([['openai', 'OpenAI'], ['anthropic', 'Anthropic']] as const).map(([value, label]) => <button key={value} type="button" disabled={isImage && value === "anthropic"} onClick={() => setProtocolChoice(value)} title={isImage && value === "anthropic" ? t("Image generation is only available on the OpenAI API.") : undefined} className={`cursor-pointer rounded-md px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${protocol === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
+            <div className="flex w-fit rounded-lg border bg-background p-1">{([['openai', 'OpenAI'], ['anthropic', 'Anthropic']] as const).map(([value, label]) => <button key={value} type="button" disabled={isMedia && value === "anthropic"} onClick={() => setProtocolChoice(value)} title={isMedia && value === "anthropic" ? t("Media generation is only available on the OpenAI API.") : undefined} className={`cursor-pointer rounded-md px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${protocol === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
             <button type="button" onClick={() => copy(exampleCode, "example")} className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-primary hover:text-primary/80">{copied === "example" ? <Check className="size-4" /> : <Copy className="size-4" />}{copied === "example" ? t("Copied") : t("Copy")}</button>
           </div>
         </div>

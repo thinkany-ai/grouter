@@ -16,7 +16,6 @@ func InitDB() {
 	if err != nil {
 		log.Fatalf("failed to connect database: %v", err)
 	}
-
 	// Backfill model_name on pre-existing installs before AutoMigrate
 	// enforces NOT NULL and the unique index; idempotent
 	DB.Exec(`ALTER TABLE provider_models ADD COLUMN IF NOT EXISTS model_name varchar(255)`)
@@ -39,7 +38,7 @@ func InitDB() {
 		log.Fatalf("failed to migrate model name indexes: %v", err)
 	}
 
-	if err = DB.AutoMigrate(&User{}, &UserSession{}); err != nil {
+	if err = DB.AutoMigrate(&UserGroup{}, &UserGroupModel{}, &User{}, &UserSession{}); err != nil {
 		log.Fatalf("failed to migrate users: %v", err)
 	}
 	adminUser, err := EnsureAdminUser()
@@ -50,9 +49,48 @@ func InitDB() {
 		log.Fatalf("failed to migrate wallets to users: %v", err)
 	}
 
+	hadBillingMode := DB.Migrator().HasColumn(&ProviderModel{}, "billing_mode")
 	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &Setting{}, &GenerationTask{})
 	if err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
+	}
+	if !hadBillingMode {
+		// Existing direct ElevenLabs rows obtain exact usage from the
+		// character-cost response header.
+		if err := DB.Exec(`
+			UPDATE provider_models AS pm
+			SET billing_mode = ?,
+			    credit_price_micro_usd_per_k =
+			      CASE WHEN pm.credit_price_micro_usd_per_k = 0 THEN 100000
+			           ELSE pm.credit_price_micro_usd_per_k END,
+			    audio_price_micro_usd = 0,
+			    audio_price_micro_usd_per_second = 0
+			FROM providers AS p
+			WHERE pm.provider_id = p.id
+			  AND p.type = ?
+			  AND pm.model_type = ?
+		`, BillingModeProviderCredits, ProviderTypeElevenLabs, ModelTypeAudio).Error; err != nil {
+			log.Fatalf("failed to initialize ElevenLabs credit billing: %v", err)
+		}
+		// fal's Eleven v3 endpoint does not return usage, but its published
+		// price is $0.10 per 1K input characters. Convert existing rows once;
+		// operators can still select another billing mode afterwards.
+		if err := DB.Exec(`
+			UPDATE provider_models AS pm
+			SET billing_mode = ?,
+			    credit_price_micro_usd_per_k =
+			      CASE WHEN pm.credit_price_micro_usd_per_k = 0 THEN 100000
+			           ELSE pm.credit_price_micro_usd_per_k END,
+			    audio_price_micro_usd = 0,
+			    audio_price_micro_usd_per_second = 0
+			FROM providers AS p
+			WHERE pm.provider_id = p.id
+			  AND p.type = ?
+			  AND pm.model_type = ?
+			  AND LOWER(pm.upstream_model) LIKE 'fal-ai/elevenlabs/tts/eleven-v3%'
+		`, BillingModeInputCharacters, ProviderTypeFal, ModelTypeAudio).Error; err != nil {
+			log.Fatalf("failed to initialize fal Eleven v3 character billing: %v", err)
+		}
 	}
 	if err := FailStaleGenerationTasks(); err != nil {
 		log.Printf("warning: failed to clean up stale generation tasks: %v", err)

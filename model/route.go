@@ -8,8 +8,9 @@ import (
 )
 
 // ModelRoute is a public model: the name callers use, its selling prices,
-// and the set of atomic provider models it load-balances across.
-// Prices are micro-USD (per 1M tokens for text, per image for images).
+// and the set of atomic provider models it load-balances across. Prices are
+// micro-USD (per 1M tokens for text, per image for images, per clip and/or
+// per second for video).
 type ModelRoute struct {
 	ID int `json:"id" gorm:"primaryKey;autoIncrement"`
 	// UserID is the owner; 0 = platform. Public names are unique per owner.
@@ -20,12 +21,31 @@ type ModelRoute struct {
 	InputPriceMicroUSDPerM  int64  `json:"input_price_micro_usd_per_m" gorm:"not null;default:0"`
 	OutputPriceMicroUSDPerM int64  `json:"output_price_micro_usd_per_m" gorm:"not null;default:0"`
 	// Cache-hit input selling price; 0 = charge full input price for cached tokens
-	CachedInputPriceMicroUSDPerM int64              `json:"cached_input_price_micro_usd_per_m" gorm:"not null;default:0"`
-	ImagePriceMicroUSD           int64              `json:"image_price_micro_usd" gorm:"not null;default:0"`
-	Status                       int                `json:"status" gorm:"not null;default:1;index"`
-	Members                      []ModelRouteMember `json:"members" gorm:"constraint:OnDelete:CASCADE;"`
-	CreatedAt                    time.Time          `json:"created_at"`
-	UpdatedAt                    time.Time          `json:"updated_at"`
+	CachedInputPriceMicroUSDPerM int64 `json:"cached_input_price_micro_usd_per_m" gorm:"not null;default:0"`
+	ImagePriceMicroUSD           int64 `json:"image_price_micro_usd" gorm:"not null;default:0"`
+	// Video selling prices, charged as clip price + seconds × per-second price
+	VideoPriceMicroUSD          int64 `json:"video_price_micro_usd" gorm:"not null;default:0"`
+	VideoPriceMicroUSDPerSecond int64 `json:"video_price_micro_usd_per_second" gorm:"not null;default:0"`
+	// Audio and music selling prices, charged the same way as video
+	AudioPriceMicroUSD          int64 `json:"audio_price_micro_usd" gorm:"not null;default:0"`
+	AudioPriceMicroUSDPerSecond int64 `json:"audio_price_micro_usd_per_second" gorm:"not null;default:0"`
+	MusicPriceMicroUSD          int64 `json:"music_price_micro_usd" gorm:"not null;default:0"`
+	MusicPriceMicroUSDPerSecond int64 `json:"music_price_micro_usd_per_second" gorm:"not null;default:0"`
+	// PricingRules is the ordered caller-facing selling-price configuration.
+	// When present it replaces the legacy flat selling prices and cost markup:
+	// every request must match one rule before a provider is called.
+	PricingRules string `json:"pricing_rules" gorm:"type:text"`
+	// MarkupBPS multiplies the served model's provider cost when this route
+	// does not configure selling-price rules or flat prices. 10000 = 1.00x.
+	MarkupBPS int                `json:"markup_bps" gorm:"not null;default:10000"`
+	Status    int                `json:"status" gorm:"not null;default:1;index"`
+	Members   []ModelRouteMember `json:"members" gorm:"constraint:OnDelete:CASCADE;"`
+	CreatedAt time.Time          `json:"created_at"`
+	UpdatedAt time.Time          `json:"updated_at"`
+	// InheritPrices marks the synthetic route used for directly called atomic
+	// models. It is runtime-only and makes billing use the served model's
+	// actual calculated cost even though the synthetic row mirrors its prices.
+	InheritPrices bool `json:"-" gorm:"-"`
 }
 
 func (ModelRoute) TableName() string { return "model_routes" }
@@ -33,6 +53,9 @@ func (ModelRoute) TableName() string { return "model_routes" }
 func (r *ModelRoute) BeforeCreate(tx *gorm.DB) error {
 	if r.ModelType == "" {
 		r.ModelType = ModelTypeChat
+	}
+	if r.MarkupBPS <= 0 {
+		r.MarkupBPS = 10000
 	}
 	if r.Status == 0 {
 		r.Status = 1
@@ -173,7 +196,15 @@ func ResolveEnabledRoute(name string) (*ModelRoute, error) {
 		OutputPriceMicroUSDPerM:      m.OutputPriceMicroUSDPerM,
 		CachedInputPriceMicroUSDPerM: m.CachedInputPriceMicroUSDPerM,
 		ImagePriceMicroUSD:           m.ImagePriceMicroUSD,
+		VideoPriceMicroUSD:           m.VideoPriceMicroUSD,
+		VideoPriceMicroUSDPerSecond:  m.VideoPriceMicroUSDPerSecond,
+		AudioPriceMicroUSD:           m.AudioPriceMicroUSD,
+		AudioPriceMicroUSDPerSecond:  m.AudioPriceMicroUSDPerSecond,
+		MusicPriceMicroUSD:           m.MusicPriceMicroUSD,
+		MusicPriceMicroUSDPerSecond:  m.MusicPriceMicroUSDPerSecond,
+		MarkupBPS:                    10000,
 		Status:                       1,
+		InheritPrices:                true,
 		Members: []ModelRouteMember{{
 			ProviderModelID: m.ID, ProviderModel: m,
 			Priority: 0, Weight: 1, Status: 1,

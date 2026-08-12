@@ -68,6 +68,10 @@ func AnthropicMessages(c *gin.Context) {
 		anthropicError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
+	if !modelAllowed(c, inbound.Model) {
+		anthropicError(c, http.StatusForbidden, "permission_error", "model is not available to your user group: "+inbound.Model)
+		return
+	}
 
 	route, err := resolveRoute(inbound.Model)
 	if err != nil || routeType(route) != model.ModelTypeChat || len(route.Members) == 0 {
@@ -92,8 +96,43 @@ func AnthropicMessages(c *gin.Context) {
 		for _, p := range ordered {
 			member := memberByProvider[p.ID]
 			atomic := member.ProviderModel
-			upstreamModel := atomic.UpstreamModel
-			extras := parseExtraParams(atomic.ExtraParams)
+			baseConfig := parseExtraParams(atomic.ExtraParams)
+			callerParams := converted.Params
+			if rawParams, ok := rawMap["params"].(map[string]any); ok {
+				callerParams = rawParams
+			}
+			probeReq := *converted
+			probeReq.ExtraParams = mergeRequestParams(baseConfig, callerParams)
+			probeReq.Params = nil
+			context := chatPricingContext(&probeReq)
+			for key, value := range rawMap {
+				if _, alreadyEffective := context[key]; key != "model" && key != "params" && !alreadyEffective {
+					context[key] = value
+				}
+			}
+			variant, variantErr := resolveModelRule(&atomic, context, atomic.UpstreamModel, baseConfig)
+			if variantErr != nil {
+				lastErr = variantErr
+				continue
+			}
+			upstreamModel := variant.UpstreamModel
+			extras := variant.ConfiguredParams
+			relayReq := *converted
+			relayReq.Model = upstreamModel
+			relayReq.ExtraParams = mergeRequestParams(extras, callerParams)
+			relayReq.Params = nil
+			pricing := variant.Pricing
+			sellingContext := chatPricingContext(&relayReq)
+			for key, value := range rawMap {
+				if _, alreadyEffective := sellingContext[key]; key != "model" && key != "params" && !alreadyEffective {
+					sellingContext[key] = value
+				}
+			}
+			sellingPricing, sellingErr := resolveRoutePricing(route, sellingContext)
+			if sellingErr != nil {
+				lastErr = sellingErr
+				continue
+			}
 
 			log.Printf("relay(anthropic): model=%s -> %s provider=%d(%s) api_type=%s priority=%d",
 				inbound.Model, upstreamModel, p.ID, p.Name, p.APIType, p.Priority)
@@ -108,9 +147,6 @@ func AnthropicMessages(c *gin.Context) {
 				if isAnthropicUpstream {
 					usage, stopReason, streamErr = anthropicPassthroughStream(&p, rawMap, upstreamModel, extras, anthropicVersion, cw, cw.Flush)
 				} else {
-					relayReq := *converted
-					relayReq.Model = upstreamModel
-					relayReq.ExtraParams = extras
 					adapter := &anthropicSSEAdapter{w: cw, flush: cw.Flush, model: inbound.Model}
 					usage, streamErr = GetProvider(&p).Stream(&p, &relayReq, adapter, func() {})
 					if streamErr == nil {
@@ -142,7 +178,7 @@ func AnthropicMessages(c *gin.Context) {
 					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 					requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
 					stream: true, usage: usage, finishReason: stopReason,
-					start: start, atomic: &atomic, route: route,
+					start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
 				})
 				return
 			}
@@ -154,9 +190,6 @@ func AnthropicMessages(c *gin.Context) {
 			if isAnthropicUpstream {
 				respBody, usage, stopReason, sendErr = anthropicPassthroughSend(&p, rawMap, upstreamModel, extras, anthropicVersion)
 			} else {
-				relayReq := *converted
-				relayReq.Model = upstreamModel
-				relayReq.ExtraParams = extras
 				var resp *ChatResponse
 				resp, sendErr = GetProvider(&p).Send(&p, &relayReq)
 				if sendErr == nil {
@@ -175,8 +208,8 @@ func AnthropicMessages(c *gin.Context) {
 				req: *converted, upstreamModel: upstreamModel, provider: &p,
 				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
 				requestID: requestID,
-				stream: false, usage: usage, finishReason: stopReason,
-				start: start, atomic: &atomic, route: route,
+				stream:    false, usage: usage, finishReason: stopReason,
+				start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
 			})
 			return
 		}
@@ -441,10 +474,10 @@ func openAIResponseToAnthropic(resp *ChatResponse, publicModel string) ([]byte, 
 // anthropicSSEAdapter rewrites the OpenAI-format SSE stream produced by the
 // provider adapters into Anthropic Messages stream events on the fly.
 type anthropicSSEAdapter struct {
-	w      io.Writer
-	flush  func()
-	model  string
-	buf    bytes.Buffer
+	w            io.Writer
+	flush        func()
+	model        string
+	buf          bytes.Buffer
 	id           string
 	opened       bool
 	closed       bool
