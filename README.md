@@ -135,6 +135,7 @@ The machine-readable registry and model list are:
 ```text
 GET /api/v1/capabilities
 GET /api/v1/models
+GET /api/v1/runtimes
 ```
 
 Model objects include `model_type` and stable `capabilities` fields. Model IDs
@@ -151,9 +152,8 @@ URL:           https://cloud.example.com/mcp
 Authorization: Bearer YOUR_API_KEY
 ```
 
-The compact tool set covers model discovery, chat, image, video, audio,
-music, generation polling, `grouter_web_search`, `grouter_web_fetch`, and
-stateful cloud browser automation.
+The tool set covers model discovery, chat, media, web search/fetch, stateful
+cloud sandboxes, and stateful cloud browser automation.
 The web tools default to the public routes `web-search` and `web-fetch`, so
 agents normally only pass a query or URL list. Tool definitions are supplied by MCP
 `tools/list`; they do not need to be repeated in the Agent system prompt.
@@ -174,12 +174,37 @@ To configure cloud browser tools:
 
 1. Add a Browserbase provider with its API key. The default base URL is
    `https://api.browserbase.com`.
-2. Add an atomic model with type `browser` and provider model `browser`.
-   Browserbase normally infers the project from the key; add a `project_id`
-   default parameter only when the key is associated with more than one project.
-3. Create a `browser-default` route and attach one or more browser models.
+2. Open **Runtimes → Browsers** and add a Browserbase runtime profile.
+   Browserbase normally infers the project from the key; use the optional
+   runtime reference for a project ID when the key has multiple projects.
+3. Create a `browser-default` runtime route and attach one or more profiles.
    Provider selection, priority failover, and weighted balancing happen when a
    session is created. A session then stays pinned to the selected provider.
+
+To configure cloud sandbox tools:
+
+1. Add one or more E2B, Cloudflare Sandbox, or BoxLite Server providers.
+   Cloudflare requires the URL of a deployed official Sandbox Bridge. BoxLite
+   requires a remotely deployed REST server; gRouter never embeds BoxLite or
+   starts a local microVM.
+2. Open **Runtimes → Sandboxes** and add a profile for each provider. Set the
+   E2B template ID or BoxLite OCI image as the runtime reference; the
+   Cloudflare Bridge image is selected at bridge deployment time.
+3. Create `sandbox-default` and attach the profiles. Priority is the failover
+   tier, and weight balances profiles within one tier.
+
+Agents then use a portable cloud lifecycle:
+
+```text
+grouter_sandbox_create       -> session_id, workspace
+grouter_sandbox_exec         -> stdout/stderr or background process_id
+grouter_sandbox_read_file    -> UTF-8 or base64 content
+grouter_sandbox_write_file   -> writes workspace files
+grouter_sandbox_list_files   -> directory entries
+grouter_sandbox_process      -> status/kill/logs
+grouter_sandbox_expose_port  -> provider tunnel URL
+grouter_sandbox_close        -> releases and finalizes duration billing
+```
 
 Agents use the following MCP lifecycle. All browser execution happens in the
 cloud; gRouter only connects to the provider's remote CDP endpoint and never
@@ -243,6 +268,7 @@ Available model endpoints:
 | --- | --- | --- |
 | `GET` | `/api/v1/models` | List available public models. |
 | `GET` | `/api/v1/capabilities` | Discover stable REST, MCP, CLI, and skill capabilities. |
+| `GET` | `/api/v1/runtimes` | Discover enabled sandbox and browser routes separately from models. |
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
 | `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
 | `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
@@ -257,6 +283,14 @@ Available model endpoints:
 | `GET` | `/api/v1/music/generations/{id}` | Poll a music job. Same collection, `DELETE` and `/content` routes as audio. |
 | `POST` | `/api/v1/web/search` | Routed web search. `model` defaults to `web-search`; accepts `query`, `max_results`, `mode`, domain/date filters, and `params`. |
 | `POST` | `/api/v1/web/fetch` | Routed page extraction. `model` defaults to `web-fetch`; accepts `urls`, `format`, `mode`, `max_characters`, and `params`. |
+| `POST` | `/api/v1/sandbox/sessions` | Create a routed cloud sandbox. `route` defaults to `sandbox-default`; accepts timeout and provider params. |
+| `GET` | `/api/v1/sandbox/sessions/{id}` | Read the caller-owned sandbox status. |
+| `POST` | `/api/v1/sandbox/sessions/{id}/exec` | Execute a command in the pinned cloud sandbox, optionally in the background. |
+| `GET`, `PUT` | `/api/v1/sandbox/sessions/{id}/files` | Read or write a UTF-8/base64 file. |
+| `POST` | `/api/v1/sandbox/sessions/{id}/files/list` | List one cloud sandbox directory. |
+| `POST` | `/api/v1/sandbox/sessions/{id}/processes` | Check, stop, or read logs from a background process. |
+| `POST` | `/api/v1/sandbox/sessions/{id}/ports` | Create a provider-managed public tunnel to a sandbox port. |
+| `DELETE` | `/api/v1/sandbox/sessions/{id}` | Release the sandbox and finalize request-plus-duration billing. |
 | `POST` | `/api/v1/browser/sessions` | Create a routed cloud browser session. `model` defaults to `browser-default`; accepts timeout, viewport, region, proxies, and provider params. |
 | `GET` | `/api/v1/browser/sessions/{id}` | Read the caller-owned cloud browser session status and current page metadata. |
 | `POST` | `/api/v1/browser/sessions/{id}/navigate` | Navigate to a public HTTP(S) URL. |

@@ -135,12 +135,14 @@ export default function DocsPage() {
     { id: "music", label: t("Music generation") },
     { id: "search", label: t("Web search") },
     { id: "fetch", label: t("Web fetch") },
+    { id: "sandbox", label: t("Cloud sandbox") },
     { id: "browser", label: t("Browser automation") },
   ]
 
   const publicEndpoints: EndpointRow[] = [
     { method: "GET", path: `${baseURL}/capabilities`, description: t("Discover the stable REST, MCP and CLI capability manifest.") },
     { method: "GET", path: `${baseURL}/models`, description: t("List models available to the current API key.") },
+    { method: "GET", path: `${baseURL}/runtimes`, description: t("List cloud sandbox and browser routes available to the current API key.") },
     { method: "POST", path: `${baseURL}/chat/completions`, description: t("Create a chat completion or SSE stream.") },
     { method: "POST", path: `${anthropicBaseURL}/v1/messages`, description: t("Create an Anthropic-native message or event stream.") },
     { method: "POST", path: `${baseURL}/images/generations`, description: t("Generate or edit an image; optionally create an async task.") },
@@ -162,6 +164,14 @@ export default function DocsPage() {
     { method: "GET", path: `${baseURL}/music/generations/{id}/content`, description: t("Stream a completed music file.") },
     { method: "POST", path: `${baseURL}/web/search`, description: t("Search the web through a load-balanced provider route.") },
     { method: "POST", path: `${baseURL}/web/fetch`, description: t("Fetch clean content from one or more web pages.") },
+    { method: "POST", path: `${baseURL}/sandbox/sessions`, description: t("Create a routed cloud sandbox session.") },
+    { method: "GET", path: `${baseURL}/sandbox/sessions/{id}`, description: t("Get a caller-owned sandbox session.") },
+    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/exec`, description: t("Execute a command in the cloud sandbox.") },
+    { method: "GET / PUT", path: `${baseURL}/sandbox/sessions/{id}/files`, description: t("Read or write a cloud sandbox file.") },
+    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/files/list`, description: t("List files in a cloud sandbox directory.") },
+    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/processes`, description: t("Inspect or stop a background process.") },
+    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/ports`, description: t("Expose a sandbox service through a provider tunnel.") },
+    { method: "DELETE", path: `${baseURL}/sandbox/sessions/{id}`, description: t("Release the cloud sandbox and finalize billing.") },
     { method: "POST", path: `${baseURL}/browser/sessions`, description: t("Create a routed cloud browser session.") },
     { method: "GET", path: `${baseURL}/browser/sessions/{id}`, description: t("Get a caller-owned browser session.") },
     { method: "POST", path: `${baseURL}/browser/sessions/{id}/navigate`, description: t("Navigate the cloud browser to a public URL.") },
@@ -369,6 +379,7 @@ export default function DocsPage() {
           <CodeBlock label={t("Connection")} code={`URL: ${mcpURL}\nAuthorization: Bearer $API_KEY\nTransport: Streamable HTTP`} />
           <CodeBlock label={t("Web tools")} code={`grouter_web_search({ "query": "latest gRouter release", "mode": "deep" })\n\ngrouter_web_fetch({ "urls": ["https://example.com/docs"] })`} />
           <CodeBlock label={t("Cloud browser tools")} code={`session = grouter_browser_create({ "model": "browser-default" })\n\ngrouter_browser_navigate({ "session_id": session.id, "url": "https://example.com" })\n\npage = grouter_browser_observe({ "session_id": session.id })\n\ngrouter_browser_act({ "session_id": session.id, "action": "click", "ref": "e1", "page_version": page.page_version })\n\ngrouter_browser_screenshot({ "session_id": session.id })\n\ngrouter_browser_close({ "session_id": session.id })`} />
+          <CodeBlock label={t("Cloud sandbox tools")} code={`session = grouter_sandbox_create({ "route": "sandbox-default", "timeout_seconds": 900 })\n\ngrouter_sandbox_write_file({ "session_id": session.id, "path": "app.js", "content": "console.log('ready')" })\n\ngrouter_sandbox_exec({ "session_id": session.id, "command": "node app.js" })\n\ngrouter_sandbox_close({ "session_id": session.id })`} />
         </Section>
 
         <Section id="models" method="GET" path={`${baseURL}/models`} title={t("List models")} description={t("Returns the models available to the current API key. Use model_type and capabilities to choose the correct generation endpoint.")}>
@@ -638,8 +649,14 @@ data: {"type":"message_stop"}`} />
           <CodeBlock code={`curl ${baseURL}/web/fetch \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "urls": ["https://example.com/docs"], "format": "markdown" }'`} />
         </Section>
 
+        <Section id="sandbox" method="POST" path={`${baseURL}/sandbox/sessions`} title={t("Cloud sandbox")} description={t("Run code and manipulate files entirely in configured cloud sandboxes. E2B is called directly; Cloudflare uses its deployed Sandbox Bridge; BoxLite must be a remote REST server.")}>
+          <CodeBlock label={t("Configure")} code={`1. Add an E2B, Cloudflare Sandbox, or BoxLite Server provider.\n2. Open Runtimes → Sandboxes and add a profile with template/image and provider cost.\n3. Add sandbox-default and attach one or more profiles.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
+          <CodeBlock code={`SESSION=$(curl -s ${baseURL}/sandbox/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"route":"sandbox-default","timeout_seconds":900}')\n\n# Use the returned id with /exec, /files, /processes and /ports,\n# then DELETE /sandbox/sessions/{id} to release it.`} />
+          <EndpointTable title={t("Sandbox session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/sandbox/sessions"))} />
+        </Section>
+
         <Section id="browser" method="POST" path={`${baseURL}/browser/sessions`} title={t("Browser automation")} description={t("Run stateful browser automation entirely on configured cloud providers. Session creation is load-balanced, then navigation and actions stay pinned to the selected provider until close or timeout.")}>
-          <CodeBlock label={t("Configure")} code={`Provider: Browserbase\nBase URL: https://api.browserbase.com\nAtomic model type: browser\nProvider model: browser\nPublic route: browser-default\nOptional default param: project_id`} />
+          <CodeBlock label={t("Configure")} code={`1. Add a Browserbase provider with https://api.browserbase.com.\n2. Open Runtimes → Browsers and add a Browserbase profile.\n3. Add browser-default and attach one or more profiles.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
           <CodeBlock code={`SESSION=$(curl -s ${baseURL}/browser/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"browser-default","timeout_seconds":600,"viewport":{"width":1440,"height":900}}')\n\n# Use the returned id with /navigate, /observe, /actions and /screenshots,\n# then DELETE /browser/sessions/{id} to release the cloud browser.`} />
           <EndpointTable title={t("Browser session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/browser/sessions"))} />
         </Section>

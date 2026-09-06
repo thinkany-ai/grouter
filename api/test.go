@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/grouter/grouter/model"
@@ -18,8 +19,10 @@ type TestProviderRequest struct {
 	Key                      string   `json:"key"`
 	ProviderID               int      `json:"provider_id"` // use stored key when Key is empty
 	BaseURL                  string   `json:"base_url"`
-	Models                   []string `json:"models" binding:"required"`
-	ModelType                string   `json:"model_type"` // "chat" (default), "image", "video", "audio", "music", "search", "fetch" or "browser"
+	Models                   []string `json:"models"`
+	ModelType                string   `json:"model_type"`   // "chat" (default), "image", "video", "audio", "music", "search", "fetch" or "browser"
+	RuntimeType              string   `json:"runtime_type"` // "sandbox" for cloud runtime connectivity tests
+	RuntimeRef               string   `json:"runtime_ref"`
 	OpenRouterOrder          []string `json:"openrouter_order"`
 	OpenRouterOnly           []string `json:"openrouter_only"`
 	OpenRouterIgnore         []string `json:"openrouter_ignore"`
@@ -56,6 +59,42 @@ func TestProvider(c *gin.Context) {
 	}
 	if req.Type == model.ProviderTypeSearXNG && strings.TrimSpace(req.BaseURL) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
+		return
+	}
+	if (req.Type == model.ProviderTypeCFSandbox || req.Type == model.ProviderTypeBoxLite) && strings.TrimSpace(req.BaseURL) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for this remote runtime provider"})
+		return
+	}
+	if req.RuntimeType != "" {
+		if req.RuntimeType != model.RuntimeTypeSandbox {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid runtime_type: " + req.RuntimeType})
+			return
+		}
+		p := &model.Provider{Type: req.Type, APIType: req.APIType, Key: req.Key, BaseURL: req.BaseURL}
+		adapter, ok := relay.GetSandboxProvider(p)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "provider does not support cloud sandboxes"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
+		defer cancel()
+		sandbox, err := adapter.Create(ctx, p, &relay.SandboxCreateSpec{RuntimeRef: req.RuntimeRef, TimeoutSeconds: 60})
+		result := ModelTestResult{Model: req.RuntimeRef, Success: err == nil}
+		if err != nil {
+			result.Error = err.Error()
+		} else if closeErr := adapter.Close(ctx, p, sandbox.ID, sandbox.Secret); closeErr != nil {
+			result.Success = false
+			result.Error = "sandbox created but could not be released: " + closeErr.Error()
+		}
+		passed := 0
+		if result.Success {
+			passed = 1
+		}
+		c.JSON(http.StatusOK, gin.H{"results": []ModelTestResult{result}, "total": 1, "passed": passed, "failed": 1 - passed})
+		return
+	}
+	if len(req.Models) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one model is required"})
 		return
 	}
 	if req.ModelType == "" {

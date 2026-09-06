@@ -45,21 +45,30 @@ func TestServerPublishesCompactToolSet(t *testing.T) {
 	session := connectTestServer(t, server)
 
 	want := map[string]bool{
-		"grouter_list_models":        true,
-		"grouter_chat":               true,
-		"grouter_generate_image":     true,
-		"grouter_generate_video":     true,
-		"grouter_generate_audio":     true,
-		"grouter_generate_music":     true,
-		"grouter_get_generation":     true,
-		"grouter_web_search":         true,
-		"grouter_web_fetch":          true,
-		"grouter_browser_create":     true,
-		"grouter_browser_navigate":   true,
-		"grouter_browser_observe":    true,
-		"grouter_browser_act":        true,
-		"grouter_browser_screenshot": true,
-		"grouter_browser_close":      true,
+		"grouter_list_models":         true,
+		"grouter_list_runtimes":       true,
+		"grouter_chat":                true,
+		"grouter_generate_image":      true,
+		"grouter_generate_video":      true,
+		"grouter_generate_audio":      true,
+		"grouter_generate_music":      true,
+		"grouter_get_generation":      true,
+		"grouter_web_search":          true,
+		"grouter_web_fetch":           true,
+		"grouter_browser_create":      true,
+		"grouter_browser_navigate":    true,
+		"grouter_browser_observe":     true,
+		"grouter_browser_act":         true,
+		"grouter_browser_screenshot":  true,
+		"grouter_browser_close":       true,
+		"grouter_sandbox_create":      true,
+		"grouter_sandbox_exec":        true,
+		"grouter_sandbox_read_file":   true,
+		"grouter_sandbox_write_file":  true,
+		"grouter_sandbox_list_files":  true,
+		"grouter_sandbox_process":     true,
+		"grouter_sandbox_expose_port": true,
+		"grouter_sandbox_close":       true,
 	}
 	count := 0
 	for tool, err := range session.Tools(context.Background(), nil) {
@@ -300,6 +309,58 @@ func TestBrowserToolsDelegateAndScreenshotReturnsImageContent(t *testing.T) {
 	}
 }
 
+func TestSandboxToolsDelegateToCloudRuntimeAPI(t *testing.T) {
+	seen := map[string]bool{}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen[r.Method+" "+r.URL.Path] = true
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodDelete {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "sbx_123", "status": "active"})
+	}))
+	defer backend.Close()
+	server, err := NewServer(backend.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := connectTestServer(t, server)
+	calls := []struct {
+		name string
+		args map[string]any
+	}{
+		{"grouter_sandbox_create", map[string]any{"route": "sandbox-default", "timeout_seconds": 900.0}},
+		{"grouter_sandbox_exec", map[string]any{"session_id": "sbx_123", "command": "echo ok"}},
+		{"grouter_sandbox_read_file", map[string]any{"session_id": "sbx_123", "path": "app.js"}},
+		{"grouter_sandbox_write_file", map[string]any{"session_id": "sbx_123", "path": "app.js", "content": "ok"}},
+		{"grouter_sandbox_list_files", map[string]any{"session_id": "sbx_123", "path": "."}},
+		{"grouter_sandbox_process", map[string]any{"session_id": "sbx_123", "action": "status", "process_id": "42"}},
+		{"grouter_sandbox_expose_port", map[string]any{"session_id": "sbx_123", "port": 3000.0}},
+		{"grouter_sandbox_close", map[string]any{"session_id": "sbx_123"}},
+	}
+	for _, call := range calls {
+		result, callErr := session.CallTool(context.Background(), &mcp.CallToolParams{Name: call.name, Arguments: call.args})
+		if callErr != nil || result.IsError {
+			t.Fatalf("%s failed: result=%#v err=%v", call.name, result, callErr)
+		}
+	}
+	for _, expected := range []string{
+		"POST /api/v1/sandbox/sessions", "POST /api/v1/sandbox/sessions/sbx_123/exec",
+		"GET /api/v1/sandbox/sessions/sbx_123/files", "PUT /api/v1/sandbox/sessions/sbx_123/files",
+		"POST /api/v1/sandbox/sessions/sbx_123/files/list", "POST /api/v1/sandbox/sessions/sbx_123/processes",
+		"POST /api/v1/sandbox/sessions/sbx_123/ports", "DELETE /api/v1/sandbox/sessions/sbx_123",
+	} {
+		if !seen[expected] {
+			t.Errorf("missing request %s", expected)
+		}
+	}
+}
+
 func TestGenerationPathUsesCanonicalMusicEndpoint(t *testing.T) {
 	path, err := generationPath("music", "musicgen_123")
 	if err != nil {
@@ -390,7 +451,7 @@ func TestStreamableHTTPSupportsLegacyInitializeAndToolList(t *testing.T) {
 	if err := json.NewDecoder(list.Body).Decode(&response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Result.Tools) != 15 {
+	if len(response.Result.Tools) != 24 {
 		t.Fatalf("tools = %d", len(response.Result.Tools))
 	}
 }

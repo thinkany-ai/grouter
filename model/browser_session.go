@@ -25,7 +25,8 @@ type BrowserSession struct {
 	ApiKeyName        string     `json:"-" gorm:"size:128"`
 	Model             string     `json:"model" gorm:"size:255;not null"`
 	RouteName         string     `json:"-" gorm:"size:255"`
-	ProviderModelID   int        `json:"-" gorm:"index;not null"`
+	ProviderModelID   int        `json:"-" gorm:"index"`
+	RuntimeProfileID  int        `json:"-" gorm:"index"`
 	ProviderID        int        `json:"-" gorm:"index;not null"`
 	ProviderName      string     `json:"provider" gorm:"size:128"`
 	UpstreamSessionID string     `json:"-" gorm:"size:255;index;not null"`
@@ -34,9 +35,16 @@ type BrowserSession struct {
 	CurrentURL        string     `json:"url,omitempty" gorm:"type:text"`
 	CurrentTitle      string     `json:"title,omitempty" gorm:"type:text"`
 	ExpiresAt         time.Time  `json:"expires_at" gorm:"index;not null"`
+	CostPerRequest    int64      `json:"-" gorm:"not null;default:0"`
+	CostPerSecond     int64      `json:"-" gorm:"not null;default:0"`
+	PricePerRequest   int64      `json:"-" gorm:"not null;default:0"`
+	PricePerSecond    int64      `json:"-" gorm:"not null;default:0"`
+	MarkupBPS         int        `json:"-" gorm:"not null;default:10000"`
+	UseMarkup         bool       `json:"-" gorm:"not null;default:false"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 	ClosedAt          *time.Time `json:"closed_at,omitempty"`
+	BilledAt          *time.Time `json:"-"`
 }
 
 func (BrowserSession) TableName() string { return "browser_sessions" }
@@ -50,11 +58,40 @@ func GetBrowserSessionForUser(id string, userID int) (*BrowserSession, error) {
 	if err := DB.Where("id = ? AND user_id = ?", id, userID).First(&session).Error; err != nil {
 		return nil, err
 	}
-	if session.Status == BrowserSessionActive && time.Now().After(session.ExpiresAt) {
-		_ = DB.Model(&session).Update("status", BrowserSessionExpired).Error
-		session.Status = BrowserSessionExpired
-	}
 	return &session, nil
+}
+
+func ListExpiredBrowserRuntimeSessions(limit int) ([]BrowserSession, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var sessions []BrowserSession
+	err := DB.Where("status = ? AND runtime_profile_id > 0 AND expires_at <= ?", BrowserSessionActive, time.Now()).Order("expires_at ASC").Limit(limit).Find(&sessions).Error
+	return sessions, err
+}
+
+func FinalizeBrowserRuntimeSession(id string, status string) (bool, error) {
+	now := time.Now()
+	result := DB.Model(&BrowserSession{}).
+		Where("id = ? AND runtime_profile_id > 0 AND billed_at IS NULL", id).
+		Updates(map[string]any{"status": status, "closed_at": &now, "billed_at": &now})
+	return result.RowsAffected > 0, result.Error
+}
+
+func FinalizeBrowserRuntimeSessionWithLog(id string, status string, entry *CallLog) (bool, error) {
+	claimed := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+		result := tx.Model(&BrowserSession{}).
+			Where("id = ? AND runtime_profile_id > 0 AND billed_at IS NULL", id).
+			Updates(map[string]any{"status": status, "closed_at": &now, "billed_at": &now})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		claimed = true
+		return createCallLogTx(tx, entry)
+	})
+	return claimed, err
 }
 
 func UpdateBrowserSessionPage(id string, userID, pageVersion int, url, title string) error {

@@ -15,6 +15,7 @@ import UsersPage from "@/pages/users"
 import UserGroupsPage from "@/pages/user-groups"
 import OverviewPage from "@/pages/overview"
 import DocsPage from "@/pages/docs"
+import RuntimesPage from "@/pages/runtimes"
 
 function AdminRoute() {
   const { user } = useAuth()
@@ -45,6 +46,7 @@ function App() {
         <Route path="/providers" element={<ProvidersPage />} />
         <Route path="/models" element={<ModelsPage />} />
         <Route path="/routes" element={<RoutesPage />} />
+        <Route path="/runtimes" element={<RuntimesPage />} />
         <Route path="/redemption-codes" element={<RedemptionCodesPage />} />
         <Route path="/users" element={<UsersPage />} />
         <Route path="/user-groups" element={<UserGroupsPage />} />

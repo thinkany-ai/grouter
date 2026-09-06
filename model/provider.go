@@ -29,6 +29,9 @@ const (
 	ProviderTypeExa         = 16
 	ProviderTypeSearXNG     = 17
 	ProviderTypeBrowserbase = 18
+	ProviderTypeE2B         = 19
+	ProviderTypeCFSandbox   = 20
+	ProviderTypeBoxLite     = 21
 )
 
 // API types (wire protocol)
@@ -48,7 +51,7 @@ type Provider struct {
 	DisplayName              string         `json:"display_name" gorm:"size:255"`           // optional human-friendly label
 	Type                     int            `json:"type" gorm:"not null"`                   // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom
 	APIType                  string         `json:"api_type" gorm:"size:32;default:openai"` // "openai" or "anthropic"
-	Key                      string         `json:"key" gorm:"size:1024;not null"`          // provider API key, encrypted at rest when security.encryption_key is set
+	Key                      string         `json:"-" gorm:"size:1024;not null"`            // provider API key, encrypted at rest when security.encryption_key is set
 	BaseURL                  string         `json:"base_url" gorm:"size:512"`               // custom base URL
 	Models                   pq.StringArray `json:"models" gorm:"type:text[]"`              // "display_name:model_id" or "model_id"
 	Status                   int            `json:"status" gorm:"default:1"`                // 1=enabled, 0=disabled
@@ -152,6 +155,17 @@ func DeleteProvider(id int) error {
 	return DB.Delete(&Provider{}, id).Error
 }
 
+func ProviderHasActiveRuntimeSessions(id int) (bool, error) {
+	var sandboxCount, browserCount int64
+	if err := DB.Model(&SandboxSession{}).Where("provider_id = ? AND status = ?", id, SandboxSessionActive).Count(&sandboxCount).Error; err != nil {
+		return false, err
+	}
+	if err := DB.Model(&BrowserSession{}).Where("provider_id = ? AND status = ?", id, BrowserSessionActive).Count(&browserCount).Error; err != nil {
+		return false, err
+	}
+	return sandboxCount+browserCount > 0, nil
+}
+
 func (p *Provider) DefaultBaseURL() string {
 	if p.BaseURL != "" {
 		return p.BaseURL
@@ -192,6 +206,13 @@ func (p *Provider) DefaultBaseURL() string {
 		return p.BaseURL
 	case ProviderTypeBrowserbase:
 		return "https://api.browserbase.com"
+	case ProviderTypeE2B:
+		return "https://api.e2b.app"
+	case ProviderTypeCFSandbox, ProviderTypeBoxLite:
+		// Cloudflare Sandbox is reached through the official deployed bridge,
+		// while BoxLite is reached through a remotely deployed REST server.
+		// Neither has a safe account-independent endpoint.
+		return p.BaseURL
 	default:
 		return p.BaseURL
 	}
@@ -278,6 +299,12 @@ func ProviderTypeName(t int) string {
 		return "SearXNG"
 	case ProviderTypeBrowserbase:
 		return "Browserbase"
+	case ProviderTypeE2B:
+		return "E2B"
+	case ProviderTypeCFSandbox:
+		return "Cloudflare Sandbox"
+	case ProviderTypeBoxLite:
+		return "BoxLite Server"
 	default:
 		return "Unknown"
 	}

@@ -22,6 +22,10 @@ type ListModelsInput struct {
 	Type string `json:"type,omitempty" jsonschema:"Optional model type: chat, image, video, audio, music, search, fetch, or browser."`
 }
 
+type ListRuntimesInput struct {
+	Type string `json:"type,omitempty" jsonschema:"Optional runtime type: sandbox or browser."`
+}
+
 type WebSearchInput struct {
 	Model          string         `json:"model,omitempty" jsonschema:"Optional public search route. Defaults to web-search."`
 	Query          string         `json:"query" jsonschema:"Search query."`
@@ -103,6 +107,52 @@ type BrowserScreenshotInput struct {
 	TimeoutMS *int   `json:"timeout_ms,omitempty" jsonschema:"Operation timeout from 1000 to 120000 milliseconds."`
 }
 
+type SandboxCreateInput struct {
+	Route          string         `json:"route,omitempty" jsonschema:"Optional public sandbox route. Defaults to sandbox-default."`
+	TimeoutSeconds *int           `json:"timeout_seconds,omitempty" jsonschema:"Cloud sandbox lifetime from 60 to 21600 seconds. Defaults to 900."`
+	Params         map[string]any `json:"params,omitempty" jsonschema:"Provider-specific sandbox creation parameters."`
+}
+
+type SandboxSessionInput struct {
+	SessionID string `json:"session_id" jsonschema:"Cloud sandbox session ID returned by grouter_sandbox_create."`
+}
+
+type SandboxExecInput struct {
+	SessionID      string            `json:"session_id" jsonschema:"Cloud sandbox session ID."`
+	Command        string            `json:"command" jsonschema:"Shell command to execute in the cloud sandbox."`
+	Cwd            string            `json:"cwd,omitempty" jsonschema:"Working directory. Defaults to the session workspace."`
+	Env            map[string]string `json:"env,omitempty" jsonschema:"Environment variables for this command."`
+	TimeoutSeconds *int              `json:"timeout_seconds,omitempty" jsonschema:"Execution timeout from 1 to 3600 seconds. Defaults to 120."`
+	Background     *bool             `json:"background,omitempty" jsonschema:"Run in the background and return a process ID and log path."`
+}
+
+type SandboxFileInput struct {
+	SessionID string `json:"session_id" jsonschema:"Cloud sandbox session ID."`
+	Path      string `json:"path" jsonschema:"Absolute path or path relative to the session workspace."`
+	Encoding  string `json:"encoding,omitempty" jsonschema:"Content encoding: utf8 or base64. Defaults to utf8."`
+}
+
+type SandboxWriteFileInput struct {
+	SessionID string `json:"session_id" jsonschema:"Cloud sandbox session ID."`
+	Path      string `json:"path" jsonschema:"Absolute path or path relative to the session workspace."`
+	Content   string `json:"content" jsonschema:"File content encoded according to encoding."`
+	Encoding  string `json:"encoding,omitempty" jsonschema:"Content encoding: utf8 or base64. Defaults to utf8."`
+}
+
+type SandboxProcessInput struct {
+	SessionID string `json:"session_id" jsonschema:"Cloud sandbox session ID."`
+	Action    string `json:"action" jsonschema:"Process action: status, kill, or logs."`
+	ProcessID string `json:"process_id" jsonschema:"Process ID returned by a background sandbox execution."`
+	Signal    *int   `json:"signal,omitempty" jsonschema:"Signal for kill: 2, 9, or 15. Defaults to 15."`
+	LogPath   string `json:"log_path,omitempty" jsonschema:"Log path returned by a background sandbox execution; required for logs."`
+}
+
+type SandboxExposePortInput struct {
+	SessionID string         `json:"session_id" jsonschema:"Cloud sandbox session ID."`
+	Port      int            `json:"port" jsonschema:"Container port from 1 to 65535."`
+	Params    map[string]any `json:"params,omitempty" jsonschema:"Provider-specific tunnel parameters."`
+}
+
 type ChatInput struct {
 	Model       string         `json:"model" jsonschema:"Public chat model ID from grouter_list_models."`
 	Prompt      string         `json:"prompt" jsonschema:"User message to send to the model."`
@@ -181,9 +231,9 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 		Name:        "grouter",
 		Title:       "gRouter",
 		Version:     Version,
-		Description: "Route chat, media generation, web tools, and cloud browser automation through gRouter.",
+		Description: "Route models, web tools, cloud sandboxes, and cloud browser automation through gRouter.",
 	}, &mcp.ServerOptions{
-		Instructions: "Use grouter_list_models before choosing a model when none is specified. Web search, fetch, and cloud browser creation default to conventional routes. For browser automation, create a session, navigate, observe the page, act using refs from the latest observation and its page_version, take screenshots when visual context is needed, then always close the session. Generation tools default to asynchronous execution; poll their task with grouter_get_generation until completed or failed.",
+		Instructions: "Use grouter_list_models for inference models and grouter_list_runtimes for cloud sandbox/browser routes. Web search, fetch, cloud sandbox, and cloud browser creation have conventional default routes. Use sandbox tools for code execution and files, and browser tools for webpage interaction. Always close sandbox and browser sessions when work is complete. Generation tools default to asynchronous execution; poll their task with grouter_get_generation until completed or failed.",
 		SchemaCache:  &schemaCache,
 	})
 
@@ -192,6 +242,9 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 	generate := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(true)}
 	browserMutate := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(true)}
 	browserClose := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(true)}
+	sandboxMutate := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(true)}
+	sandboxRead := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPtr(true)}
+	sandboxClose := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(true)}
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "grouter_list_models", Title: "List gRouter models",
@@ -203,6 +256,18 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 			return nil, nil, err
 		}
 		return nil, filterModels(result, input.Type), nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_list_runtimes", Title: "List gRouter runtimes",
+		Description: "List public cloud sandbox and browser routes without treating them as models.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ListRuntimesInput) (*mcp.CallToolResult, any, error) {
+		result, err := api.DoJSON(ctx, http.MethodGet, "/runtimes", nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, filterRuntimes(result, input.Type), nil
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -278,6 +343,102 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 		putIfNotNil(viewport, "height", input.Viewport.Height)
 		putIfNotEmpty(payload, "viewport", viewport)
 		result, err := api.DoJSON(ctx, http.MethodPost, "/browser/sessions", payload)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_create", Title: "Create cloud sandbox",
+		Description: "Create a stateful cloud code sandbox through a configured E2B, Cloudflare Sandbox Bridge, or remote BoxLite provider. Routing happens once and the returned session stays pinned.",
+		Annotations: sandboxMutate,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxCreateInput) (*mcp.CallToolResult, any, error) {
+		payload := map[string]any{}
+		putIfNotEmpty(payload, "route", input.Route)
+		putIfNotNil(payload, "timeout_seconds", input.TimeoutSeconds)
+		putIfNotEmpty(payload, "params", input.Params)
+		result, err := api.DoJSON(ctx, http.MethodPost, "/sandbox/sessions", payload)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_exec", Title: "Execute in cloud sandbox",
+		Description: "Execute a shell command in a cloud sandbox. Supports foreground output or a background process with a returned log path.",
+		Annotations: sandboxMutate,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxExecInput) (*mcp.CallToolResult, any, error) {
+		payload := map[string]any{"command": input.Command}
+		putIfNotEmpty(payload, "cwd", input.Cwd)
+		if len(input.Env) > 0 {
+			payload["env"] = input.Env
+		}
+		putIfNotNil(payload, "timeout_seconds", input.TimeoutSeconds)
+		putIfNotNil(payload, "background", input.Background)
+		result, err := api.DoJSON(ctx, http.MethodPost, sandboxSessionPath(input.SessionID)+"/exec", payload)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_read_file", Title: "Read cloud sandbox file",
+		Description: "Read a UTF-8 or binary base64-encoded file from a cloud sandbox.",
+		Annotations: sandboxRead,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxFileInput) (*mcp.CallToolResult, any, error) {
+		query := url.Values{"path": []string{input.Path}}
+		if input.Encoding != "" {
+			query.Set("encoding", input.Encoding)
+		}
+		result, err := api.DoJSON(ctx, http.MethodGet, sandboxSessionPath(input.SessionID)+"/files?"+query.Encode(), nil)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_write_file", Title: "Write cloud sandbox file",
+		Description: "Write UTF-8 or base64-encoded content to a file in a cloud sandbox.",
+		Annotations: sandboxMutate,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxWriteFileInput) (*mcp.CallToolResult, any, error) {
+		payload := map[string]any{"path": input.Path, "content": input.Content}
+		putIfNotEmpty(payload, "encoding", input.Encoding)
+		result, err := api.DoJSON(ctx, http.MethodPut, sandboxSessionPath(input.SessionID)+"/files", payload)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_list_files", Title: "List cloud sandbox files",
+		Description: "List the immediate children of a directory in a cloud sandbox.",
+		Annotations: sandboxRead,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxFileInput) (*mcp.CallToolResult, any, error) {
+		payload := map[string]any{}
+		putIfNotEmpty(payload, "path", input.Path)
+		result, err := api.DoJSON(ctx, http.MethodPost, sandboxSessionPath(input.SessionID)+"/files/list", payload)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_process", Title: "Manage cloud sandbox process",
+		Description: "Check, stop, or read logs from a background process started by grouter_sandbox_exec.",
+		Annotations: sandboxMutate,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxProcessInput) (*mcp.CallToolResult, any, error) {
+		payload := map[string]any{"action": input.Action, "process_id": input.ProcessID}
+		putIfNotNil(payload, "signal", input.Signal)
+		putIfNotEmpty(payload, "log_path", input.LogPath)
+		result, err := api.DoJSON(ctx, http.MethodPost, sandboxSessionPath(input.SessionID)+"/processes", payload)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_expose_port", Title: "Expose cloud sandbox port",
+		Description: "Create a provider-managed public tunnel for a service running in the cloud sandbox.",
+		Annotations: sandboxMutate,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxExposePortInput) (*mcp.CallToolResult, any, error) {
+		payload := map[string]any{"port": input.Port}
+		putIfNotEmpty(payload, "params", input.Params)
+		result, err := api.DoJSON(ctx, http.MethodPost, sandboxSessionPath(input.SessionID)+"/ports", payload)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_sandbox_close", Title: "Close cloud sandbox",
+		Description: "Release a cloud sandbox and finalize duration billing. Always call this when code work is complete.",
+		Annotations: sandboxClose,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxSessionInput) (*mcp.CallToolResult, any, error) {
+		result, err := api.DoJSON(ctx, http.MethodDelete, sandboxSessionPath(input.SessionID), nil)
 		return nil, result, err
 	})
 
@@ -478,7 +639,7 @@ func newHTTPHandler(baseURL string) http.Handler {
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
 		JSONResponse:                 true,
-		MaxRequestBodyBytes:          1 << 20,
+		MaxRequestBodyBytes:          18 << 20,
 		PropagateRequestCancellation: true,
 	})
 }
@@ -562,6 +723,34 @@ func filterModels(result any, modelType string) any {
 	return copy
 }
 
+func filterRuntimes(result any, runtimeType string) any {
+	runtimeType = strings.TrimSpace(strings.ToLower(runtimeType))
+	if runtimeType == "" {
+		return result
+	}
+	envelope, ok := result.(map[string]any)
+	if !ok {
+		return result
+	}
+	data, ok := envelope["data"].([]any)
+	if !ok {
+		return result
+	}
+	filtered := make([]any, 0, len(data))
+	for _, item := range data {
+		entry, ok := item.(map[string]any)
+		if ok && entry["runtime_type"] == runtimeType {
+			filtered = append(filtered, item)
+		}
+	}
+	copy := make(map[string]any, len(envelope))
+	for key, value := range envelope {
+		copy[key] = value
+	}
+	copy["data"] = filtered
+	return copy
+}
+
 func generationPath(kind, id string) (string, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -588,6 +777,14 @@ func browserSessionPath(id string) string {
 		return "/browser/sessions/"
 	}
 	return "/browser/sessions/" + url.PathEscape(id)
+}
+
+func sandboxSessionPath(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "/sandbox/sessions/"
+	}
+	return "/sandbox/sessions/" + url.PathEscape(id)
 }
 
 func defaultAsync(value *bool) bool {

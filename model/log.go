@@ -76,53 +76,55 @@ func (CallLog) TableName() string {
 }
 
 func CreateCallLog(l *CallLog) error {
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var apiKey ApiKey
-		if l.ApiKeyID > 0 {
-			if err := tx.Select("user_id").First(&apiKey, l.ApiKeyID).Error; err != nil {
-				return err
-			}
-			policy, err := getUserAccessPolicy(tx, apiKey.UserID)
-			if err != nil {
-				return err
-			}
-			l.UserGroupID = policy.UserGroupID
-			l.UserGroupName = policy.UserGroupName
-			l.UserGroupMarkupBPS = policy.MarkupBPS
-			l.ChargedMicroUSD = ApplyUserGroupMarkup(l.ChargedMicroUSD, policy.MarkupBPS)
-		} else {
-			l.UserGroupMarkupBPS = DefaultMarkupBPS
-		}
+	return DB.Transaction(func(tx *gorm.DB) error { return createCallLogTx(tx, l) })
+}
 
-		if err := tx.Create(l).Error; err != nil {
+func createCallLogTx(tx *gorm.DB, l *CallLog) error {
+	var apiKey ApiKey
+	if l.ApiKeyID > 0 {
+		if err := tx.Select("user_id").First(&apiKey, l.ApiKeyID).Error; err != nil {
 			return err
 		}
-		if l.ApiKeyID <= 0 || l.ChargedMicroUSD <= 0 {
-			return nil
-		}
-		wallet, err := ensureWallet(tx, apiKey.UserID)
+		policy, err := getUserAccessPolicy(tx, apiKey.UserID)
 		if err != nil {
 			return err
 		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(wallet, wallet.ID).Error; err != nil {
-			return err
-		}
-		wallet.BalanceMicroUSD -= l.ChargedMicroUSD
-		if err := tx.Save(wallet).Error; err != nil {
-			return err
-		}
+		l.UserGroupID = policy.UserGroupID
+		l.UserGroupName = policy.UserGroupName
+		l.UserGroupMarkupBPS = policy.MarkupBPS
+		l.ChargedMicroUSD = ApplyUserGroupMarkup(l.ChargedMicroUSD, policy.MarkupBPS)
+	} else {
+		l.UserGroupMarkupBPS = DefaultMarkupBPS
+	}
 
-		logID := l.ID
-		return tx.Create(&WalletTransaction{
-			WalletID:             wallet.ID,
-			UserID:               apiKey.UserID,
-			ApiKeyID:             l.ApiKeyID,
-			Type:                 WalletTransactionUsage,
-			AmountMicroUSD:       -l.ChargedMicroUSD,
-			BalanceAfterMicroUSD: wallet.BalanceMicroUSD,
-			CallLogID:            &logID,
-		}).Error
-	})
+	if err := tx.Create(l).Error; err != nil {
+		return err
+	}
+	if l.ApiKeyID <= 0 || l.ChargedMicroUSD <= 0 {
+		return nil
+	}
+	wallet, err := ensureWallet(tx, apiKey.UserID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(wallet, wallet.ID).Error; err != nil {
+		return err
+	}
+	wallet.BalanceMicroUSD -= l.ChargedMicroUSD
+	if err := tx.Save(wallet).Error; err != nil {
+		return err
+	}
+
+	logID := l.ID
+	return tx.Create(&WalletTransaction{
+		WalletID:             wallet.ID,
+		UserID:               apiKey.UserID,
+		ApiKeyID:             l.ApiKeyID,
+		Type:                 WalletTransactionUsage,
+		AmountMicroUSD:       -l.ChargedMicroUSD,
+		BalanceAfterMicroUSD: wallet.BalanceMicroUSD,
+		CallLogID:            &logID,
+	}).Error
 }
 
 func ListCallLogs(userID int, isAdmin bool, limit, offset int) ([]CallLog, int64, error) {

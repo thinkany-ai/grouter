@@ -80,10 +80,13 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   16: { label: "Exa", name: "exa", api_type: "other", base_url: "https://api.exa.ai", test_model: "search", test_model_type: "search" },
   17: { label: "SearXNG", name: "searxng", api_type: "other", base_url: "", test_model: "search", test_model_type: "search" },
   18: { label: "Browserbase", name: "browserbase", api_type: "other", base_url: "https://api.browserbase.com", test_model: "browser", test_model_type: "browser" },
+  19: { label: "E2B", name: "e2b", api_type: "other", base_url: "https://api.e2b.app", test_model: "base", test_model_type: "sandbox" },
+  20: { label: "Cloudflare Sandbox", name: "cloudflare-sandbox", api_type: "other", base_url: "", test_model: "", test_model_type: "sandbox" },
+  21: { label: "BoxLite Server", name: "boxlite", api_type: "other", base_url: "", test_model: "alpine:latest", test_model_type: "sandbox" },
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
-const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 13, 14, 15, 16, 17, 18, 5]
+const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 5]
 
 // Legacy types kept for existing rows but no longer offered in the picker
 const TYPE_LABELS: Record<number, string> = {
@@ -104,6 +107,8 @@ const TEST_MODEL_TYPES = [
   { value: "fetch", label: "Web fetch" },
   { value: "browser", label: "Browser automation" },
 ]
+
+const isSandboxProvider = (type: number) => type === 19 || type === 20 || type === 21
 
 const API_TYPE_OPTIONS = [
   { value: "anthropic", label: "Anthropic Messages" },
@@ -140,6 +145,9 @@ const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, ty
   if (type === 16) return `${base}/${modelType === "fetch" ? "contents" : "search"}`
   if (type === 17) return `${base}/search?format=json`
   if (type === 18) return `${base}/v1/sessions`
+  if (type === 19) return `${base}/sandboxes`
+  if (type === 20) return `${base}/v1/sandbox`
+  if (type === 21) return `${base.replace(/\/v1$/, "")}/v1/boxes`
   switch (apiType) {
     case "anthropic":
       return `${base}/v1/messages`
@@ -349,7 +357,7 @@ export default function ProvidersPage() {
   const handleTest = async () => {
     setTestResults(null)
     const testModel = form.test_model.trim()
-    if (!testModel) {
+    if (!testModel && !isSandboxProvider(form.type)) {
       setTestError(t("Enter a model to test"))
       return
     }
@@ -367,8 +375,10 @@ export default function ProvidersPage() {
         key: form.key,
         provider_id: editingChannel?.id,
         base_url: form.base_url || undefined,
-        models: [testModel],
-        model_type: form.test_model_type,
+        models: testModel ? [testModel] : [],
+        model_type: isSandboxProvider(form.type) ? undefined : form.test_model_type,
+        runtime_type: isSandboxProvider(form.type) ? "sandbox" : undefined,
+        runtime_ref: isSandboxProvider(form.type) ? testModel : undefined,
       })
       setTestResults(result)
     } catch (err) {
@@ -541,6 +551,7 @@ export default function ProvidersPage() {
                     setForm((f) => ({ ...f, api_type: String(v) }))
                   }
                   items={API_TYPE_OPTIONS}
+                  disabled={isSandboxProvider(form.type)}
                 >
                   <SelectTrigger id="api_type" className="w-full">
                     <SelectValue />
@@ -615,8 +626,8 @@ export default function ProvidersPage() {
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="test_model">{t("Test model")}</Label>
-              <div className="grid grid-cols-[1fr_180px] gap-2">
+              <Label htmlFor="test_model">{isSandboxProvider(form.type) ? t("Runtime template / image") : t("Test model")}</Label>
+              <div className={isSandboxProvider(form.type) ? "grid" : "grid grid-cols-[1fr_180px] gap-2"}>
                 <Input
                   id="test_model"
                   value={form.test_model}
@@ -625,7 +636,7 @@ export default function ProvidersPage() {
                   }
                   placeholder={PROVIDER_PRESETS[form.type]?.test_model || "gpt-5.6-sol"}
                 />
-                <Select
+                {!isSandboxProvider(form.type) && <Select
                   value={form.test_model_type}
                   onValueChange={(v) => setForm((f) => ({ ...f, test_model_type: String(v) }))}
                   items={TEST_MODEL_TYPES.map((o) => ({ value: o.value, label: t(o.label) }))}
@@ -640,10 +651,10 @@ export default function ProvidersPage() {
                       </SelectItem>
                     ))}
                   </SelectContent>
-                </Select>
+                </Select>}
               </div>
               <p className="text-xs text-muted-foreground">
-                {t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost; video tests only queue a job and never render a clip.")}
+                {isSandboxProvider(form.type) ? t("Creates a 60-second cloud sandbox and releases it immediately. The test may incur a small provider charge.") : t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost; video tests only queue a job and never render a clip.")}
               </p>
               <p className="text-xs text-muted-foreground">
                 {t("Test endpoint:")} <span className="break-all font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model, Number(form.type), form.test_model_type)}</span>

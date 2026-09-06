@@ -69,6 +69,31 @@ var definitions = []Definition{
 		MCPTool:     "grouter_web_fetch",
 	},
 	{
+		ID: "sandbox.create", ModelType: "sandbox",
+		Description: "Create a stateful session on a routed cloud sandbox provider.",
+		Endpoint:    Endpoint{Method: "POST", Path: "/sandbox/sessions"}, MCPTool: "grouter_sandbox_create",
+	},
+	{
+		ID: "sandbox.exec", ModelType: "sandbox",
+		Description: "Execute a foreground command or start a background process in a cloud sandbox.",
+		Endpoint:    Endpoint{Method: "POST", Path: "/sandbox/sessions/{id}/exec"}, MCPTool: "grouter_sandbox_exec",
+	},
+	{
+		ID: "sandbox.files", ModelType: "sandbox",
+		Description: "Read, write, and list files in a cloud sandbox.",
+		Endpoint:    Endpoint{Method: "GET", Path: "/sandbox/sessions/{id}/files"}, MCPTool: "grouter_sandbox_read_file",
+	},
+	{
+		ID: "sandbox.ports", ModelType: "sandbox",
+		Description: "Expose a cloud sandbox port using the provider's managed tunnel.",
+		Endpoint:    Endpoint{Method: "POST", Path: "/sandbox/sessions/{id}/ports"}, MCPTool: "grouter_sandbox_expose_port",
+	},
+	{
+		ID: "sandbox.close", ModelType: "sandbox",
+		Description: "Release a cloud sandbox and finalize duration billing.",
+		Endpoint:    Endpoint{Method: "DELETE", Path: "/sandbox/sessions/{id}"}, MCPTool: "grouter_sandbox_close",
+	},
+	{
 		ID: "browser.create", ModelType: "browser",
 		Description: "Create a stateful browser session on a routed cloud browser provider.",
 		Endpoint:    Endpoint{Method: "POST", Path: "/browser/sessions"},

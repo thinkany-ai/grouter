@@ -66,6 +66,10 @@ func CreateProvider(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
 		return
 	}
+	if (req.Type == model.ProviderTypeCFSandbox || req.Type == model.ProviderTypeBoxLite) && strings.TrimSpace(req.BaseURL) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for this remote runtime provider"})
+		return
+	}
 
 	apiType := req.APIType
 	if apiType == "" {
@@ -183,6 +187,10 @@ func UpdateProvider(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
 		return
 	}
+	if (p.Type == model.ProviderTypeCFSandbox || p.Type == model.ProviderTypeBoxLite) && strings.TrimSpace(p.BaseURL) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for this remote runtime provider"})
+		return
+	}
 
 	if err := model.UpdateProvider(p); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -201,6 +209,15 @@ func DeleteProvider(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	active, err := model.ProviderHasActiveRuntimeSessions(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if active {
+		c.JSON(http.StatusConflict, gin.H{"error": "provider has active sandbox or browser sessions"})
 		return
 	}
 	if err := model.DeleteProvider(id); err != nil {

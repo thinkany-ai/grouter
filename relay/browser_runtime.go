@@ -108,18 +108,11 @@ func acquireCloudBrowserRuntime(ctx context.Context, session *model.BrowserSessi
 		return runtime, nil
 	}
 
-	atomic, err := model.GetProviderModelByID(session.ProviderModelID)
+	providerConfig, provider, err := browserSessionProvider(session)
 	if err != nil {
-		return nil, fmt.Errorf("load browser provider model: %w", err)
+		return nil, err
 	}
-	if atomic.Provider.ID != session.ProviderID || atomic.Provider.Status != 1 {
-		return nil, fmt.Errorf("browser session provider is no longer available")
-	}
-	provider, ok := GetProvider(&atomic.Provider).(CloudBrowserProvider)
-	if !ok {
-		return nil, fmt.Errorf("provider %s does not support cloud browser sessions", atomic.Provider.Name)
-	}
-	upstream, err := provider.GetBrowserSession(ctx, &atomic.Provider, session.UpstreamSessionID)
+	upstream, err := provider.GetBrowserSession(ctx, providerConfig, session.UpstreamSessionID)
 	if err != nil {
 		return nil, fmt.Errorf("recover cloud browser session: %w", err)
 	}

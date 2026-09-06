@@ -7,6 +7,7 @@ import (
 	"github.com/grouter/grouter/api"
 	"github.com/grouter/grouter/config"
 	"github.com/grouter/grouter/model"
+	"github.com/grouter/grouter/relay"
 )
 
 func main() {
@@ -15,6 +16,8 @@ func main() {
 	}
 
 	model.InitDB()
+	relay.StartSandboxSessionSweeper()
+	relay.StartBrowserRuntimeSweeper()
 
 	r := api.SetupRouter()
 	serveIntegrationSkills(r)

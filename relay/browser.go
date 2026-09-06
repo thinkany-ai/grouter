@@ -84,6 +84,19 @@ func CreateBrowserSession(c *gin.Context) {
 		rejectModelAccess(c, req.Model)
 		return
 	}
+	runtimeRoute, runtimeErr := model.ResolveRuntimeRoute(model.RuntimeTypeBrowser, req.Model)
+	if runtimeErr == nil {
+		if len(runtimeRoute.Members) == 0 {
+			browserError(c, http.StatusNotFound, fmt.Errorf("no available cloud browser provider for route: %s", req.Model), "invalid_request_error")
+			return
+		}
+		createBrowserSessionFromRuntime(c, &req, runtimeRoute, start)
+		return
+	}
+	if !errors.Is(runtimeErr, gorm.ErrRecordNotFound) {
+		browserError(c, http.StatusInternalServerError, runtimeErr, "server_error")
+		return
+	}
 	route, err := resolveRoute(req.Model)
 	if err != nil || routeType(route) != model.ModelTypeBrowser || len(route.Members) == 0 {
 		browserError(c, http.StatusNotFound, fmt.Errorf("no available cloud browser provider for model: %s", req.Model), "invalid_request_error")
@@ -367,24 +380,26 @@ func CloseBrowser(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"id": session.ID, "object": "browser.session", "status": session.Status})
 		return
 	}
-	atomic, err := model.GetProviderModelByID(session.ProviderModelID)
+	providerConfig, provider, err := browserSessionProvider(session)
 	if err != nil {
 		browserError(c, http.StatusInternalServerError, err, "server_error")
 		return
 	}
-	provider, ok := GetProvider(&atomic.Provider).(CloudBrowserProvider)
-	if !ok {
-		browserError(c, http.StatusBadGateway, fmt.Errorf("provider no longer supports cloud browser sessions"), "upstream_error")
-		return
-	}
-	if err := provider.ReleaseBrowserSession(c.Request.Context(), &atomic.Provider, session.UpstreamSessionID, ""); err != nil {
+	if err := provider.ReleaseBrowserSession(c.Request.Context(), providerConfig, session.UpstreamSessionID, ""); err != nil {
 		browserOperationFailure(c, session, start, err)
 		return
 	}
 	forgetCloudBrowserRuntime(session.ID)
-	if err := model.CloseBrowserSession(session.ID, session.UserID, model.BrowserSessionClosed); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		browserError(c, http.StatusInternalServerError, err, "server_error")
-		return
+	if session.RuntimeProfileID > 0 {
+		if err := finalizeBrowserRuntimeBilling(session, model.BrowserSessionClosed); err != nil {
+			browserError(c, http.StatusInternalServerError, err, "server_error")
+			return
+		}
+	} else {
+		if err := model.CloseBrowserSession(session.ID, session.UserID, model.BrowserSessionClosed); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			browserError(c, http.StatusInternalServerError, err, "server_error")
+			return
+		}
 	}
 	logBrowserOperation(session, "close", c, start)
 	c.JSON(http.StatusOK, gin.H{"id": session.ID, "object": "browser.session", "status": model.BrowserSessionClosed})
@@ -467,6 +482,10 @@ func loadBrowserSession(c *gin.Context, requireActive bool) (*model.BrowserSessi
 	if err != nil {
 		browserError(c, http.StatusNotFound, fmt.Errorf("browser session not found"), "invalid_request_error")
 		return nil, false
+	}
+	if session.Status == model.BrowserSessionActive && time.Now().After(session.ExpiresAt) {
+		expireBrowserSession(session)
+		session.Status = model.BrowserSessionExpired
 	}
 	if session.Status != model.BrowserSessionActive {
 		forgetCloudBrowserRuntime(session.ID)

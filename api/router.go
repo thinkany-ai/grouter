@@ -45,6 +45,15 @@ func SetupRouter() *gin.Engine {
 		admin.POST("/routes", CreateRoute)
 		admin.PUT("/routes/:id", UpdateRoute)
 		admin.DELETE("/routes/:id", DeleteRoute)
+		admin.GET("/runtime-profiles", ListRuntimeProfiles)
+		admin.POST("/runtime-profiles", CreateRuntimeProfile)
+		admin.PUT("/runtime-profiles/:id", UpdateRuntimeProfile)
+		admin.DELETE("/runtime-profiles/:id", DeleteRuntimeProfile)
+		admin.GET("/runtime-routes", ListRuntimeRoutes)
+		admin.GET("/runtime-routes/:id", GetRuntimeRoute)
+		admin.POST("/runtime-routes", CreateRuntimeRoute)
+		admin.PUT("/runtime-routes/:id", UpdateRuntimeRoute)
+		admin.DELETE("/runtime-routes/:id", DeleteRuntimeRoute)
 		admin.GET("/redemption-codes", ListRedemptionCodes)
 		admin.POST("/redemption-codes", CreateRedemptionCode)
 		admin.GET("/settings/storage", GetStorageSettings)
@@ -94,6 +103,17 @@ func SetupRouter() *gin.Engine {
 		// endpoints so they share routing, allow-lists, billing and logs.
 		v1.POST("/web/search", relay.WebSearch)
 		v1.POST("/web/fetch", relay.WebFetch)
+		// Sandboxes are cloud-only stateful runtimes. Routing and failover happen
+		// at creation, then the session remains pinned to one provider.
+		v1.POST("/sandbox/sessions", relay.CreateSandbox)
+		v1.GET("/sandbox/sessions/:id", relay.GetSandbox)
+		v1.POST("/sandbox/sessions/:id/exec", relay.ExecSandbox)
+		v1.GET("/sandbox/sessions/:id/files", relay.ReadSandboxFile)
+		v1.PUT("/sandbox/sessions/:id/files", relay.WriteSandboxFile)
+		v1.POST("/sandbox/sessions/:id/files/list", relay.ListSandboxFiles)
+		v1.POST("/sandbox/sessions/:id/processes", relay.ManageSandboxProcess)
+		v1.POST("/sandbox/sessions/:id/ports", relay.ExposeSandboxPort)
+		v1.DELETE("/sandbox/sessions/:id", relay.CloseSandbox)
 		// Cloud browser sessions are stateful resources. Provider selection and
 		// failover happen at creation; all later operations stay pinned to the
 		// selected remote session.
@@ -105,6 +125,7 @@ func SetupRouter() *gin.Engine {
 		v1.POST("/browser/sessions/:id/screenshots", relay.ScreenshotBrowser)
 		v1.DELETE("/browser/sessions/:id", relay.CloseBrowser)
 		v1.GET("/models", relay.ListModels)
+		v1.GET("/runtimes", relay.ListRuntimes)
 		v1.GET("/capabilities", relay.ListCapabilities)
 		// Anthropic SDKs append "/v1/messages" to their base URL, so a caller
 		// who points one at the OpenAI base (…/api/v1) lands here; serve it
