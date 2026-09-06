@@ -4,7 +4,7 @@ export interface Provider {
   id: number
   name: string
   display_name: string
-  type: number // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom, 6=OpenRouter, 7=fal.ai, 11=Kie, 12=APIMart, 13=Replicate
+  type: number // includes built-ins such as OpenAI, fal.ai, Tavily, Exa and SearXNG
   api_type: string // "openai" or "anthropic"
   base_url: string
   models: string[] // ["display_name:model_id"] or ["model_id"]
@@ -157,7 +157,7 @@ export interface TestProviderRequest {
   provider_id?: number
   base_url?: string
   models: string[]
-  model_type?: string // "chat" (default), "image", "video", "audio" or "music"
+  model_type?: string // "chat", "image", "video", "audio", "music", "search" or "fetch"
   openrouter_order?: string[]
   openrouter_only?: string[]
   openrouter_ignore?: string[]
@@ -189,7 +189,7 @@ export interface CallLog {
   api_key_name: string
   app_name: string
   app_url: string
-  call_type: string // "chat", "image", "video", "audio" or "music"
+  call_type: string // includes "search" and "fetch"
   request_id: string
   stream: boolean
   async: boolean
@@ -250,7 +250,7 @@ export interface ProviderModel {
   display_name: string // optional human-friendly label
   upstream_model: string
   edit_upstream_model: string // optional image-to-image / image-to-video / audio-to-audio model id (e.g. fal's ".../edit")
-  model_type: string // "chat", "image", "video", "audio" or "music"
+  model_type: string // includes "search" and "fetch"
   input_price_micro_usd_per_m: number
   output_price_micro_usd_per_m: number
   cached_input_price_micro_usd_per_m: number

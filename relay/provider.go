@@ -29,6 +29,20 @@ func GetProvider(p *model.Provider) Provider {
 
 // chatAdapterFor resolves the adapter that speaks a provider's request format.
 func chatAdapterFor(p *model.Provider) Provider {
+	// Web-tool providers have their own protocols. Resolve them by provider
+	// type before api_type so a stale/default OpenAI dialect cannot mask the
+	// search/fetch adapter.
+	switch p.Type {
+	case model.ProviderTypeTavily:
+		return &TavilyProvider{}
+	case model.ProviderTypeExa:
+		return &ExaProvider{}
+	case model.ProviderTypeSearXNG:
+		return &SearXNGProvider{}
+	case model.ProviderTypeBrowserbase:
+		return &BrowserbaseProvider{}
+	}
+
 	// api_type takes precedence
 	switch p.APIType {
 	case model.APITypeAnthropic:

@@ -11,20 +11,24 @@ import (
 
 // Provider types
 const (
-	ProviderTypeOpenAI     = 1
-	ProviderTypeAnthropic  = 2
-	ProviderTypeAzure      = 3
-	ProviderTypeGemini     = 4
-	ProviderTypeCustom     = 5
-	ProviderTypeOpenRouter = 6
-	ProviderTypeFal        = 7
-	ProviderTypeDeepSeek   = 8
-	ProviderTypeMiniMax    = 9
-	ProviderTypeGLM        = 10
-	ProviderTypeKie        = 11
-	ProviderTypeAPIMart    = 12
-	ProviderTypeReplicate  = 13
-	ProviderTypeElevenLabs = 14
+	ProviderTypeOpenAI      = 1
+	ProviderTypeAnthropic   = 2
+	ProviderTypeAzure       = 3
+	ProviderTypeGemini      = 4
+	ProviderTypeCustom      = 5
+	ProviderTypeOpenRouter  = 6
+	ProviderTypeFal         = 7
+	ProviderTypeDeepSeek    = 8
+	ProviderTypeMiniMax     = 9
+	ProviderTypeGLM         = 10
+	ProviderTypeKie         = 11
+	ProviderTypeAPIMart     = 12
+	ProviderTypeReplicate   = 13
+	ProviderTypeElevenLabs  = 14
+	ProviderTypeTavily      = 15
+	ProviderTypeExa         = 16
+	ProviderTypeSearXNG     = 17
+	ProviderTypeBrowserbase = 18
 )
 
 // API types (wire protocol)
@@ -179,6 +183,15 @@ func (p *Provider) DefaultBaseURL() string {
 		return "https://api.replicate.com"
 	case ProviderTypeElevenLabs:
 		return "https://api.elevenlabs.io"
+	case ProviderTypeTavily:
+		return "https://api.tavily.com"
+	case ProviderTypeExa:
+		return "https://api.exa.ai"
+	case ProviderTypeSearXNG:
+		// SearXNG is self-hosted, so there is no meaningful public default.
+		return p.BaseURL
+	case ProviderTypeBrowserbase:
+		return "https://api.browserbase.com"
 	default:
 		return p.BaseURL
 	}
@@ -257,6 +270,14 @@ func ProviderTypeName(t int) string {
 		return "Replicate"
 	case ProviderTypeElevenLabs:
 		return "ElevenLabs"
+	case ProviderTypeTavily:
+		return "Tavily"
+	case ProviderTypeExa:
+		return "Exa"
+	case ProviderTypeSearXNG:
+		return "SearXNG"
+	case ProviderTypeBrowserbase:
+		return "Browserbase"
 	default:
 		return "Unknown"
 	}

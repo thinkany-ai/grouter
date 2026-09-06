@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/grouter/grouter/capability"
 	"github.com/grouter/grouter/model"
 )
 
@@ -636,16 +637,25 @@ func ListModels(c *gin.Context) {
 
 	models := []gin.H{}
 	seen := map[string]bool{}
-	add := func(name string) {
+	add := func(name, displayName, modelType string) {
 		if name == "" || seen[name] || !modelAllowed(c, name) {
 			return
 		}
+		if modelType == "" {
+			modelType = model.ModelTypeChat
+		}
 		seen[name] = true
-		models = append(models, gin.H{
-			"id":       name,
-			"object":   "model",
-			"owned_by": "grouter",
-		})
+		entry := gin.H{
+			"id":           name,
+			"object":       "model",
+			"owned_by":     "grouter",
+			"model_type":   modelType,
+			"capabilities": capability.IDsForModelType(modelType),
+		}
+		if displayName != "" {
+			entry["display_name"] = displayName
+		}
+		models = append(models, entry)
 	}
 
 	for _, r := range routes {
@@ -653,7 +663,7 @@ func ListModels(c *gin.Context) {
 			continue
 		}
 		if routeHasUsableMember(&r) {
-			add(r.PublicModel)
+			add(r.PublicModel, r.DisplayName, r.ModelType)
 		} else {
 			// An enabled route shadows same-named models even when it has no
 			// usable member, so don't list the name at all
@@ -669,7 +679,7 @@ func ListModels(c *gin.Context) {
 	}
 	for _, m := range providerModels {
 		if m.Status == 1 && m.Provider.Status == 1 {
-			add(m.Name)
+			add(m.Name, m.DisplayName, m.ModelType)
 		}
 	}
 

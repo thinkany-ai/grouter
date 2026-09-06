@@ -374,8 +374,17 @@ func falBuildMediaRequest(req *MediaRequest) (upstreamModel string, body []byte,
 	if req.Prompt != "" {
 		input[mediaParamField(req.AdapterParams, "prompt_field", "prompt")] = req.Prompt
 	}
-	if req.Lyrics != "" {
-		input["lyrics"] = req.Lyrics
+	lyrics := req.Lyrics
+	if lyrics == "" && falRequiresLyrics(upstreamModel) {
+		// Music 3 requires a lyrics string even though the gateway's music
+		// contract deliberately allows prompt-only requests. Turn the prompt
+		// into a minimal, valid verse so callers do not need model-specific
+		// knowledge just to submit a generation. An explicit lyrics value
+		// always wins above this compatibility fallback.
+		lyrics = "[verse]\n" + strings.TrimSpace(req.Prompt)
+	}
+	if lyrics != "" {
+		input["lyrics"] = lyrics
 	}
 	if req.Voice != "" {
 		input["voice"] = req.Voice
@@ -413,6 +422,12 @@ func falBuildMediaRequest(req *MediaRequest) (upstreamModel string, body []byte,
 		return "", nil, err
 	}
 	return upstreamModel, mergeExtraParams(body, req.ExtraParams), nil
+}
+
+// falRequiresLyrics identifies fal endpoints whose public schema requires a
+// separate lyrics field in addition to the music description prompt.
+func falRequiresLyrics(upstreamModel string) bool {
+	return strings.Trim(strings.TrimSpace(upstreamModel), "/") == "minimax/music-3"
 }
 
 // falQueueBaseURL maps fal's public endpoint to its queue endpoint. Custom

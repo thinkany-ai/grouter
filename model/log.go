@@ -20,7 +20,7 @@ type CallLog struct {
 	AppName                      string    `json:"app_name" gorm:"size:128"`
 	AppURL                       string    `json:"app_url" gorm:"size:512"`                     // from X-App-URL or Referer
 	Async                        bool      `json:"async" gorm:"not null;default:false"`         // served as a background task (async: true)
-	CallType                     string    `json:"call_type" gorm:"size:32;index;default:chat"` // "chat", "image", "video", "audio" or "music"
+	CallType                     string    `json:"call_type" gorm:"size:32;index;default:chat"` // model family, including "search" and "fetch"
 	RequestID                    string    `json:"request_id" gorm:"size:64;index"`             // client-provided X-Request-Id or generated
 	Stream                       bool      `json:"stream"`
 	FirstTokenMs                 int64     `json:"first_token_ms"` // time to first streamed byte; 0 for non-streaming

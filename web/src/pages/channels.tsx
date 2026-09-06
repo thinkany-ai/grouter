@@ -60,7 +60,7 @@ interface ProviderPreset {
   api_type: string
   base_url: string
   test_model: string
-  test_model_type?: string // "chat" (default), "image", "video", "audio" or "music"
+  test_model_type?: string // model/capability type used by the connectivity test
 }
 
 // Built-in presets: picking a type auto-fills name, display name, API type,
@@ -76,10 +76,14 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   12: { label: "APIMart", name: "apimart", api_type: "other", base_url: "https://api.apimart.ai", test_model: "gpt-image-2", test_model_type: "image" },
   13: { label: "Replicate", name: "replicate", api_type: "other", base_url: "https://api.replicate.com", test_model: "google/veo-3-fast", test_model_type: "video" },
   14: { label: "ElevenLabs", name: "elevenlabs", api_type: "other", base_url: "https://api.elevenlabs.io", test_model: "eleven_multilingual_v2", test_model_type: "audio" },
+  15: { label: "Tavily", name: "tavily", api_type: "other", base_url: "https://api.tavily.com", test_model: "search", test_model_type: "search" },
+  16: { label: "Exa", name: "exa", api_type: "other", base_url: "https://api.exa.ai", test_model: "search", test_model_type: "search" },
+  17: { label: "SearXNG", name: "searxng", api_type: "other", base_url: "", test_model: "search", test_model_type: "search" },
+  18: { label: "Browserbase", name: "browserbase", api_type: "other", base_url: "https://api.browserbase.com", test_model: "browser", test_model_type: "browser" },
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
-const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 13, 14, 5]
+const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 13, 14, 15, 16, 17, 18, 5]
 
 // Legacy types kept for existing rows but no longer offered in the picker
 const TYPE_LABELS: Record<number, string> = {
@@ -96,6 +100,9 @@ const TEST_MODEL_TYPES = [
   { value: "video", label: "Video generation" },
   { value: "audio", label: "Audio generation" },
   { value: "music", label: "Music generation" },
+  { value: "search", label: "Web search" },
+  { value: "fetch", label: "Web fetch" },
+  { value: "browser", label: "Browser automation" },
 ]
 
 const API_TYPE_OPTIONS = [
@@ -129,6 +136,10 @@ const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, ty
       ? `${base}/v1/predictions`
       : `${base}/v1/models/${testModel.replace(/^\/+/, "") || "{model}"}/predictions`
   }
+  if (type === 15) return `${base}/${modelType === "fetch" ? "extract" : "search"}`
+  if (type === 16) return `${base}/${modelType === "fetch" ? "contents" : "search"}`
+  if (type === 17) return `${base}/search?format=json`
+  if (type === 18) return `${base}/v1/sessions`
   switch (apiType) {
     case "anthropic":
       return `${base}/v1/messages`
@@ -269,7 +280,7 @@ export default function ProvidersPage() {
         await updateProvider(editingChannel.id, req)
         toast({ title: t("Provider updated") })
       } else {
-        if (!form.key.trim()) {
+        if (form.type !== 17 && !form.key.trim()) {
           toast({ title: t("Key is required"), variant: "destructive" })
           setSaving(false)
           return
@@ -342,7 +353,7 @@ export default function ProvidersPage() {
       setTestError(t("Enter a model to test"))
       return
     }
-    if (!form.key && !editingChannel) {
+    if (form.type !== 17 && !form.key && !editingChannel) {
       setTestError(t("Key is required to test"))
       return
     }
@@ -499,6 +510,7 @@ export default function ProvidersPage() {
                       api_type: preset?.api_type ?? f.api_type,
                       base_url: preset?.base_url ?? f.base_url,
                       test_model: preset?.test_model ?? f.test_model,
+                      test_model_type: preset?.test_model_type ?? f.test_model_type,
                     }))
                   }}
                   items={Object.entries(TYPE_LABELS).map(([value, label]) => ({ value, label }))}
@@ -586,7 +598,7 @@ export default function ProvidersPage() {
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="key">{t("API Key")}</Label>
+              <Label htmlFor="key">{t("API Key")} {form.type === 17 && <span className="font-normal text-muted-foreground">({t("optional")})</span>}</Label>
               <Input
                 id="key"
                 type="password"
@@ -597,7 +609,7 @@ export default function ProvidersPage() {
                 placeholder={
                   editingChannel
                     ? t("Leave empty to keep current")
-                    : "sk-xxx..."
+                    : form.type === 17 ? t("Optional bearer token") : "sk-xxx..."
                 }
               />
             </div>

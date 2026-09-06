@@ -13,6 +13,9 @@ export const MODEL_TYPE_OPTIONS = [
   { value: "video", label: "Video generation" },
   { value: "audio", label: "Audio generation" },
   { value: "music", label: "Music generation" },
+  { value: "search", label: "Web search" },
+  { value: "fetch", label: "Web fetch" },
+  { value: "browser", label: "Browser automation" },
 ]
 
 // Video, audio and music are configured identically — a price per generated

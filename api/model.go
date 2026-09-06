@@ -19,7 +19,7 @@ type ProviderModelRequest struct {
 	UpstreamModel     string `json:"upstream_model" binding:"required"`
 	EditUpstreamModel string `json:"edit_upstream_model"` // optional image-edit model id
 
-	ModelType                    string `json:"model_type"` // "chat" (default), "image", "video", "audio" or "music"
+	ModelType                    string `json:"model_type"` // "chat" (default), "image", "video", "audio", "music", "search", "fetch" or "browser"
 	InputPriceMicroUSDPerM       int64  `json:"input_price_micro_usd_per_m"`
 	OutputPriceMicroUSDPerM      int64  `json:"output_price_micro_usd_per_m"`
 	CachedInputPriceMicroUSDPerM int64  `json:"cached_input_price_micro_usd_per_m"`
@@ -53,8 +53,12 @@ func (r *ProviderModelRequest) normalizedBillingMode(modelType string) (string, 
 	if !model.IsValidBillingMode(mode) {
 		return mode, false
 	}
-	if mode != model.BillingModeMedia && modelType != model.ModelTypeAudio && modelType != model.ModelTypeMusic {
-		return mode, false
+	if mode != model.BillingModeMedia {
+		switch modelType {
+		case model.ModelTypeAudio, model.ModelTypeMusic, model.ModelTypeSearch, model.ModelTypeFetch:
+		default:
+			return mode, false
+		}
 	}
 	return mode, true
 }

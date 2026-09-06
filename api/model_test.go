@@ -17,7 +17,11 @@ func TestProviderModelRequestBillingModeValidation(t *testing.T) {
 		{"default", model.ModelTypeAudio, "", model.BillingModeMedia, true},
 		{"audio characters", model.ModelTypeAudio, model.BillingModeInputCharacters, model.BillingModeInputCharacters, true},
 		{"music credits", model.ModelTypeMusic, model.BillingModeProviderCredits, model.BillingModeProviderCredits, true},
+		{"search credits", model.ModelTypeSearch, model.BillingModeProviderCredits, model.BillingModeProviderCredits, true},
+		{"fetch credits", model.ModelTypeFetch, model.BillingModeProviderCredits, model.BillingModeProviderCredits, true},
+		{"search characters", model.ModelTypeSearch, model.BillingModeInputCharacters, model.BillingModeInputCharacters, true},
 		{"chat characters", model.ModelTypeChat, model.BillingModeInputCharacters, model.BillingModeInputCharacters, false},
+		{"image credits", model.ModelTypeImage, model.BillingModeProviderCredits, model.BillingModeProviderCredits, false},
 		{"unknown", model.ModelTypeAudio, "tokens", "tokens", false},
 	}
 	for _, tc := range tests {
@@ -33,7 +37,7 @@ func TestProviderModelRequestBillingModeValidation(t *testing.T) {
 
 func TestValidatePricingRulesSupportsEveryModelType(t *testing.T) {
 	raw := `[{"condition_logic":"any","conditions":[{"path":"quality","operator":"equals","value":"hd"},{"path":"params.variant","operator":"equals","value":"premium"}],"upstream_model":"provider/hd","params":{"quality":"hd"},"charges":[{"unit":"output","rate_micro_usd":260000,"conditions":[{"path":"size","operator":"equals","value":"large"}]},{"unit":"output","rate_micro_usd":160000,"conditions":[{"path":"size","operator":"not_equals","value":"large"}]}]},{"upstream_model":"provider/default","rates":{"per_output_micro_usd":160000}}]`
-	for _, modelType := range []string{model.ModelTypeChat, model.ModelTypeImage, model.ModelTypeVideo, model.ModelTypeAudio, model.ModelTypeMusic} {
+	for _, modelType := range []string{model.ModelTypeChat, model.ModelTypeImage, model.ModelTypeVideo, model.ModelTypeAudio, model.ModelTypeMusic, model.ModelTypeSearch, model.ModelTypeFetch, model.ModelTypeBrowser} {
 		if rules, err := validatePricingRules(modelType, raw); err != nil || len(rules) != 2 {
 			t.Fatalf("%s pricing rules = %v, %v", modelType, rules, err)
 		}

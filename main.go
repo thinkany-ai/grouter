@@ -17,6 +17,7 @@ func main() {
 	model.InitDB()
 
 	r := api.SetupRouter()
+	serveIntegrationSkills(r)
 	serveWeb(r)
 	addr := fmt.Sprintf("%s:%d", config.C.Server.Host, config.C.Server.Port)
 	log.Printf("grouter starting on %s", addr)

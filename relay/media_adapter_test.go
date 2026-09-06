@@ -51,6 +51,50 @@ func TestFalMediaRequestForwardsOnlyWhatTheCallerSet(t *testing.T) {
 	}
 }
 
+func TestFalMiniMaxMusic3FillsRequiredLyricsFromPrompt(t *testing.T) {
+	_, body, err := falBuildMediaRequest(&MediaRequest{
+		Model:  "minimax/music-3",
+		Prompt: "a country folk song about family",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := decodeBody(t, body)
+	if input["prompt"] != "a country folk song about family" {
+		t.Errorf("prompt = %v", input["prompt"])
+	}
+	if input["lyrics"] != "[verse]\na country folk song about family" {
+		t.Errorf("generated lyrics = %v", input["lyrics"])
+	}
+}
+
+func TestFalMiniMaxMusic3KeepsExplicitLyrics(t *testing.T) {
+	_, body, err := falBuildMediaRequest(&MediaRequest{
+		Model:  "/minimax/music-3/",
+		Prompt: "warm acoustic folk",
+		Lyrics: "[verse]\nHome is where the light stays on",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input := decodeBody(t, body); input["lyrics"] != "[verse]\nHome is where the light stays on" {
+		t.Errorf("explicit lyrics were replaced: %v", input)
+	}
+}
+
+func TestFalDoesNotFillLyricsForOtherModels(t *testing.T) {
+	_, body, err := falBuildMediaRequest(&MediaRequest{
+		Model:  "other/music-model",
+		Prompt: "ambient instrumental",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input := decodeBody(t, body); input["lyrics"] != nil {
+		t.Errorf("unexpected generated lyrics: %v", input)
+	}
+}
+
 // TTS models take the prompt under "text" and the reference clip under their
 // own name, which is what the field overrides exist for.
 func TestFalMediaRequestHonorsFieldOverrides(t *testing.T) {

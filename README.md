@@ -4,8 +4,8 @@ gRouter is a self-hosted AI gateway and control plane. It provides one OpenAI-co
 
 ## Features
 
-- OpenAI-compatible chat, image, video, audio and music generation endpoints
-- OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, and custom providers
+- Unified chat, image, video, audio and music generation endpoints, routed web search/page fetch, and stateful cloud browser tools
+- OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, Tavily, Exa, SearXNG, Browserbase, and custom providers
 - Weighted and priority-based model routing with provider failover
 - Multi-tenant username/password authentication
 - Per-user API keys, logs, wallet balances, and transaction history
@@ -88,6 +88,9 @@ make build
 ./grouter
 ```
 
+`make build` also produces `grouter-cli`. Use `make cli` when only the client
+binary is needed.
+
 ## Configuration
 
 gRouter reads `env.toml` from its working directory.
@@ -120,11 +123,126 @@ curl https://cloud.example.com/api/v1/chat/completions \
   }'
 ```
 
+## Agent integrations
+
+gRouter exposes the same routed capabilities through REST discovery, Remote
+MCP, a CLI, and a distributable Agent skill. All authenticated surfaces use a
+normal gRouter API key, so user model allow-lists, spending limits, wallets,
+routing, and billing continue to apply.
+
+The machine-readable registry and model list are:
+
+```text
+GET /api/v1/capabilities
+GET /api/v1/models
+```
+
+Model objects include `model_type` and stable `capabilities` fields. Model IDs
+remain dynamic and should be discovered instead of copied into prompts or
+tool schemas.
+
+### Remote MCP
+
+Connect a Streamable HTTP MCP client to the following URL and configure its
+Bearer token through the client's secret or credential settings:
+
+```text
+URL:           https://cloud.example.com/mcp
+Authorization: Bearer YOUR_API_KEY
+```
+
+The compact tool set covers model discovery, chat, image, video, audio,
+music, generation polling, `grouter_web_search`, `grouter_web_fetch`, and
+stateful cloud browser automation.
+The web tools default to the public routes `web-search` and `web-fetch`, so
+agents normally only pass a query or URL list. Tool definitions are supplied by MCP
+`tools/list`; they do not need to be repeated in the Agent system prompt.
+
+To configure web tools in the dashboard:
+
+1. Add one or more Tavily, Exa, or SearXNG providers. SearXNG requires its
+   self-hosted base URL and may omit the API key.
+2. Add a `search` atomic model for each search provider and a `fetch` atomic
+   model for each extraction provider. Tavily and Exa support both; SearXNG
+   supports search only. Use `search`/`extract` for Tavily and
+   `search`/`contents` for Exa as the provider model names.
+3. Create `web-search` and `web-fetch` routes and attach those atomic models.
+   Members at the same priority are selected by weight; lower priorities are
+   failover tiers.
+
+To configure cloud browser tools:
+
+1. Add a Browserbase provider with its API key. The default base URL is
+   `https://api.browserbase.com`.
+2. Add an atomic model with type `browser` and provider model `browser`.
+   Browserbase normally infers the project from the key; add a `project_id`
+   default parameter only when the key is associated with more than one project.
+3. Create a `browser-default` route and attach one or more browser models.
+   Provider selection, priority failover, and weighted balancing happen when a
+   session is created. A session then stays pinned to the selected provider.
+
+Agents use the following MCP lifecycle. All browser execution happens in the
+cloud; gRouter only connects to the provider's remote CDP endpoint and never
+starts a local Chrome process.
+
+```text
+grouter_browser_create       -> session_id
+grouter_browser_navigate     -> page_version
+grouter_browser_observe      -> text, element refs, page_version
+grouter_browser_act          -> click/type/press/select/scroll/wait
+grouter_browser_screenshot   -> native MCP image content
+grouter_browser_close        -> releases the paid cloud session
+```
+
+Element refs are intentionally short-lived. Pass the `page_version` returned
+by the latest observation when clicking, typing into, or selecting an element.
+Always close a session when work is complete; abandoned sessions remain active
+until their configured timeout (10 minutes by default).
+
+### CLI and stdio MCP
+
+Configure the CLI through environment variables so the API key does not enter
+shell history:
+
+```bash
+export GROUTER_BASE_URL="https://cloud.example.com/api/v1"
+export GROUTER_API_KEY="YOUR_API_KEY"
+
+grouter-cli capabilities
+grouter-cli models --type image
+grouter-cli image --model YOUR_MODEL --prompt "A quiet coastal observatory at dusk"
+grouter-cli get --type image --id imggen_TASK_ID
+```
+
+Run `grouter-cli help` or `grouter-cli COMMAND --help` for all commands and
+fields. `--param key=value` is repeatable and automatically parses JSON values.
+
+Agent products that support only local stdio MCP can launch:
+
+```text
+command: grouter-cli
+args:    mcp
+env:     GROUTER_BASE_URL, GROUTER_API_KEY
+```
+
+### Skill package
+
+The reusable skill lives in [`skills/grouter`](skills/grouter) and is also
+embedded into deployed servers. Its entrypoint can be fetched from:
+
+```text
+https://cloud.example.com/skills/grouter/SKILL.md
+```
+
+Copy the complete directory when the Agent supports local skills so its
+`agents/openai.yaml` metadata and integration reference are retained.
+
 Available model endpoints:
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/models` | List available public models. |
+| `GET` | `/api/v1/capabilities` | Discover stable REST, MCP, CLI, and skill capabilities. |
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
 | `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
 | `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
@@ -133,17 +251,24 @@ Available model endpoints:
 | `GET` | `/api/v1/videos/generations/{id}/content` | Stream the finished clip's bytes. Range requests are forwarded. |
 | `GET` | `/api/v1/videos/generations` | List your recent video jobs. |
 | `DELETE` | `/api/v1/videos/generations/{id}` | Forget a video job. Files already rehosted to object storage are left in place. |
-| `POST` | `/api/v1/audio/speech` | OpenAI-compatible synchronous text-to-speech. Accepts `model`, `input`, `voice`, `response_format`, `speed`, and `instructions`; returns the audio bytes directly. |
-| `POST` | `/api/v1/audios/generations` | Generic audio generation (speech, sound effects, ambience), served by fal, Replicate, Kie, MiniMax and ElevenLabs models. Same task shape as video generation: asynchronous by default, `"async": false` blocks until the file is ready. Pass `"voice"` for speech models and `"audio"` (URL or data URI) for continuation and voice cloning. |
+| `POST` | `/api/v1/audios/generations` | Unified audio generation for speech, sound effects, ambience, continuation and voice cloning. Same task shape as video generation: asynchronous by default, `"async": false` blocks until the file is ready. Speech models accept `"voice"`, `"speed"` and `"instructions"`. |
 | `GET` | `/api/v1/audios/generations/{id}` | Poll an audio job. On completion the files are listed under `data[].url`. `GET` on the collection lists recent jobs, `DELETE` forgets one, and `/content` streams the bytes. |
-| `POST` | `/api/v1/music` | Music generation, served by Suno on Kie, minimax-music on fal, Replicate music models, and MiniMax's and ElevenLabs' own endpoints. Adds `"lyrics"` and `"instrumental"` for models that separate the words from the style prompt. |
-| `GET` | `/api/v1/music/{id}` | Poll a music job. Same collection, `DELETE` and `/content` routes as audio. |
+| `POST` | `/api/v1/music/generations` | Music generation, served by Suno on Kie, minimax-music on fal, Replicate music models, and MiniMax's and ElevenLabs' own endpoints. Adds `"lyrics"` and `"instrumental"` for models that separate the words from the style prompt. |
+| `GET` | `/api/v1/music/generations/{id}` | Poll a music job. Same collection, `DELETE` and `/content` routes as audio. |
+| `POST` | `/api/v1/web/search` | Routed web search. `model` defaults to `web-search`; accepts `query`, `max_results`, `mode`, domain/date filters, and `params`. |
+| `POST` | `/api/v1/web/fetch` | Routed page extraction. `model` defaults to `web-fetch`; accepts `urls`, `format`, `mode`, `max_characters`, and `params`. |
+| `POST` | `/api/v1/browser/sessions` | Create a routed cloud browser session. `model` defaults to `browser-default`; accepts timeout, viewport, region, proxies, and provider params. |
+| `GET` | `/api/v1/browser/sessions/{id}` | Read the caller-owned cloud browser session status and current page metadata. |
+| `POST` | `/api/v1/browser/sessions/{id}/navigate` | Navigate to a public HTTP(S) URL. |
+| `POST` | `/api/v1/browser/sessions/{id}/observe` | Return visible text and interactive elements with short-lived refs. |
+| `POST` | `/api/v1/browser/sessions/{id}/actions` | Perform a controlled click, type, press, select, scroll, or wait action. |
+| `POST` | `/api/v1/browser/sessions/{id}/screenshots` | Capture a PNG or JPEG. MCP converts the base64 REST payload into native image content. |
+| `DELETE` | `/api/v1/browser/sessions/{id}` | Release the upstream cloud browser and close the session. |
 | `POST` | `/api/anthropic/v1/messages` | Anthropic-native Messages endpoint. Also served at `/api/v1/v1/messages` and `/api/v1/messages`, so Anthropic SDKs pointed at the OpenAI base URL (`…/api/v1`) work unchanged. |
 
-ElevenLabs answers with audio bytes rather than a hosted URL. The synchronous
-`/audio/speech` endpoint returns those bytes directly; task-based
-`/audios/generations` requires S3-compatible storage so the result remains
-addressable after the request. Configure it under Settings → Storage.
+ElevenLabs answers with audio bytes rather than a hosted URL, so
+`/audios/generations` requires S3-compatible storage for those models to keep
+the result addressable after the request. Configure it under Settings → Storage.
 
 Every atomic model uses the same ordered request-variant rules. Each rule owns
 three decisions: which request fields it matches, which provider model and
@@ -169,7 +294,7 @@ of a queued task that later fails. A matched variant must also have at least one
 applicable charge; otherwise it is rejected before the provider call. An
 explicitly matched zero-rate charge remains valid for intentionally free use.
 
-The rule system is identical for chat, image, video, audio, and music models;
+The rule system is identical for chat, image, video, audio, music, search, fetch, and browser models;
 `mode` is only a compatibility match field, never a routing requirement. For
 video, the gateway derives reference-to-video when any `reference_*_urls`
 field is non-empty, image-to-video when `first_image_url` is present, and text-to-video

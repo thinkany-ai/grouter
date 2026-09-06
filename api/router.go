@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/gin-gonic/gin"
+	"github.com/grouter/grouter/mcpserver"
 	"github.com/grouter/grouter/relay"
 )
 
@@ -65,8 +66,8 @@ func SetupRouter() *gin.Engine {
 		v1.POST("/chat/completions", relay.ChatCompletions)
 		v1.POST("/images/generations", relay.ImagesGenerations)
 		v1.GET("/images/generations/:id", relay.GetImageGeneration)
-		// gRouter's canonical generation surface uses plural media resources
-		// plus /generations consistently across images, videos and audios.
+		// gRouter's canonical generation surface uses resource collections plus
+		// /generations consistently across images, videos, audios and music.
 		v1.POST("/videos/generations", relay.CreateVideo)
 		v1.GET("/videos/generations", relay.ListVideos)
 		v1.GET("/videos/generations/:id", relay.GetVideo)
@@ -84,19 +85,27 @@ func SetupRouter() *gin.Engine {
 		v1.GET("/audios/generations/:id", relay.GetAudio)
 		v1.DELETE("/audios/generations/:id", relay.DeleteAudio)
 		v1.GET("/audios/generations/:id/content", relay.GetAudioContent)
-		// OpenAI-compatible synchronous TTS plus legacy generic-audio aliases.
-		v1.POST("/audio/speech", relay.CreateSpeech)
-		v1.POST("/audio/generations", relay.CreateAudio)
-		v1.GET("/audio/generations", relay.ListAudio)
-		v1.GET("/audio/generations/:id", relay.GetAudio)
-		v1.DELETE("/audio/generations/:id", relay.DeleteAudio)
-		v1.GET("/audio/generations/:id/content", relay.GetAudioContent)
-		v1.POST("/music", relay.CreateMusic)
-		v1.GET("/music", relay.ListMusic)
-		v1.GET("/music/:id", relay.GetMusic)
-		v1.DELETE("/music/:id", relay.DeleteMusic)
-		v1.GET("/music/:id/content", relay.GetMusicContent)
+		v1.POST("/music/generations", relay.CreateMusic)
+		v1.GET("/music/generations", relay.ListMusic)
+		v1.GET("/music/generations/:id", relay.GetMusic)
+		v1.DELETE("/music/generations/:id", relay.DeleteMusic)
+		v1.GET("/music/generations/:id/content", relay.GetMusicContent)
+		// MCP web tools delegate to these native, bearer-authenticated
+		// endpoints so they share routing, allow-lists, billing and logs.
+		v1.POST("/web/search", relay.WebSearch)
+		v1.POST("/web/fetch", relay.WebFetch)
+		// Cloud browser sessions are stateful resources. Provider selection and
+		// failover happen at creation; all later operations stay pinned to the
+		// selected remote session.
+		v1.POST("/browser/sessions", relay.CreateBrowserSession)
+		v1.GET("/browser/sessions/:id", relay.GetBrowserSession)
+		v1.POST("/browser/sessions/:id/navigate", relay.NavigateBrowser)
+		v1.POST("/browser/sessions/:id/observe", relay.ObserveBrowser)
+		v1.POST("/browser/sessions/:id/actions", relay.ActBrowser)
+		v1.POST("/browser/sessions/:id/screenshots", relay.ScreenshotBrowser)
+		v1.DELETE("/browser/sessions/:id", relay.CloseBrowser)
 		v1.GET("/models", relay.ListModels)
+		v1.GET("/capabilities", relay.ListCapabilities)
 		// Anthropic SDKs append "/v1/messages" to their base URL, so a caller
 		// who points one at the OpenAI base (…/api/v1) lands here; serve it
 		// instead of forcing them onto the /api/anthropic base.
@@ -110,5 +119,9 @@ func SetupRouter() *gin.Engine {
 	{
 		anthropicV1.POST("/messages", relay.AnthropicMessages)
 	}
+
+	// Remote MCP uses the same bearer API keys, user model allow-list, wallet,
+	// and billing behavior as the REST endpoints it delegates to.
+	r.Any("/mcp", TokenAuth(), gin.WrapH(mcpserver.NewHTTPHandler()))
 	return r
 }

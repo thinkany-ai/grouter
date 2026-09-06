@@ -38,10 +38,11 @@ export default function OverviewPage() {
       const [nextKeys, nextModels, meta] = await Promise.all([listApiKeys(), listPlaygroundModels(), getRuntimeMeta()])
       const enabledKeys = nextKeys.filter((key) => key.status === 1)
       setApiKeys(enabledKeys)
-      setModels(nextModels)
+      const exampleModels = nextModels.filter(model => model.type !== "browser")
+      setModels(exampleModels)
       setApiBaseURL(meta.api_base_url)
       setSelectedKeyID((current) => enabledKeys.some((key) => String(key.id) === current) ? current : String(enabledKeys[0]?.id ?? ""))
-      setSelectedModel((current) => nextModels.some((model) => model.name === current) ? current : (nextModels[0]?.name ?? ""))
+      setSelectedModel((current) => exampleModels.some((model) => model.name === current) ? current : (exampleModels[0]?.name ?? ""))
     } catch (err) {
       toast({ title: t("Failed to load API setup"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
     } finally { setLoading(false) }
@@ -58,17 +59,20 @@ export default function OverviewPage() {
   const isVideo = model?.type === "video"
   const isAudio = model?.type === "audio"
   const isMusic = model?.type === "music"
+  const isSearch = model?.type === "search"
+  const isFetch = model?.type === "fetch"
+  const isWebTool = isSearch || isFetch
   // Audio and music have no OpenAI SDK method, so their samples call the
   // gateway's endpoints over plain HTTP; jobPath is the collection they poll.
-  const jobPath = isAudio ? "audios/generations" : isMusic ? "music" : ""
+  const jobPath = isAudio ? "audios/generations" : isMusic ? "music/generations" : ""
   const isMedia = isImage || isVideo || isAudio || isMusic
-  // Media generation only exists on the OpenAI surface
-  const protocol: ApiProtocol = isMedia ? "openai" : protocolChoice
+  // Media and web tools use native endpoints on the /api/v1 surface.
+  const protocol: ApiProtocol = isMedia || isWebTool ? "openai" : protocolChoice
   const activeBaseURL = protocol === "anthropic" ? anthropicBaseURL : baseURL
-  const mediaPath = isImage ? "images/generations" : isVideo ? "videos/generations" : jobPath || "chat/completions"
+  const requestPath = isSearch ? "web/search" : isFetch ? "web/fetch" : isImage ? "images/generations" : isVideo ? "videos/generations" : jobPath || "chat/completions"
   const endpoint = protocol === "anthropic"
     ? `${anthropicBaseURL}/v1/messages`
-    : `${baseURL}/${mediaPath}`
+    : `${baseURL}/${requestPath}`
   const chatModel = selectedModel || "your-model"
   const videoModel = selectedModel || "your-video-model"
   const jobModel = selectedModel || (isMusic ? "your-music-model" : "your-audio-model")
@@ -76,7 +80,11 @@ export default function OverviewPage() {
   const jobSeconds = isMusic ? "30" : "10"
   const payload = protocol === "anthropic"
     ? { model: chatModel, max_tokens: 1024, messages: [{ role: "user", content: "Why is the sky blue?" }] }
-    : isImage
+    : isSearch
+      ? { model: selectedModel || "web-search", query: "latest gRouter release", max_results: 5 }
+      : isFetch
+        ? { model: selectedModel || "web-fetch", urls: ["https://example.com/docs"], format: "markdown" }
+        : isImage
       ? { model: selectedModel || "your-image-model", prompt: "A quiet harbor at blue hour", size: "1024x1024" }
       : isVideo
         ? { model: videoModel, prompt: "A slow drone shot over a misty forest at dawn", duration: "8", size: "1280x720" }
@@ -116,7 +124,15 @@ const response = await client.messages.create({
 console.log(response.content[0].text);`,
   }) : ({
     curl: `curl ${endpoint} \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '${payloadJSON}'`,
-    python: jobPath ? `import time
+    python: isWebTool ? `import requests
+
+response = requests.post(
+    "${endpoint}",
+    headers={"Authorization": "Bearer ${key}"},
+    json=${payloadJSON},
+)
+response.raise_for_status()
+print(response.json())` : jobPath ? `import time
 
 import requests
 
@@ -158,7 +174,16 @@ print(video.data[0]["url"])` : `response = client.chat.completions.create(
     messages=[{"role": "user", "content": "Why is the sky blue?"}],
 )
 print(response.choices[0].message.content)`}`,
-    node: jobPath ? `const BASE_URL = "${baseURL}";
+    node: isWebTool ? `const response = await fetch("${endpoint}", {
+  method: "POST",
+  headers: {
+    Authorization: "Bearer ${key}",
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify(${payloadJSON}),
+});
+if (!response.ok) throw new Error(await response.text());
+console.log(await response.json());` : jobPath ? `const BASE_URL = "${baseURL}";
 const headers = {
   Authorization: "Bearer ${key}",
   "Content-Type": "application/json",
@@ -201,7 +226,7 @@ console.log(video.data[0].url);` : `const response = await client.chat.completio
   messages: [{ role: "user", content: "Why is the sky blue?" }],
 });
 console.log(response.choices[0].message.content);`}`,
-  }), [anthropicBaseURL, baseURL, chatModel, endpoint, isImage, isVideo, jobModel, jobPath, jobPrompt, jobSeconds, key, payloadJSON, protocol, selectedModel, videoModel])
+  }), [anthropicBaseURL, baseURL, chatModel, endpoint, isImage, isVideo, isWebTool, jobModel, jobPath, jobPrompt, jobSeconds, key, payloadJSON, protocol, selectedModel, videoModel])
 
   const example = examples[language]
   const [prevExample, setPrevExample] = useState(example)
@@ -253,7 +278,7 @@ console.log(response.choices[0].message.content);`}`,
         <div className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex w-fit rounded-lg border bg-background p-1">{([['curl', 'cURL'], ['python', 'Python'], ['node', 'Node.js']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setLanguage(value)} className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${language === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
           <div className="flex items-center gap-3">
-            <div className="flex w-fit rounded-lg border bg-background p-1">{([['openai', 'OpenAI'], ['anthropic', 'Anthropic']] as const).map(([value, label]) => <button key={value} type="button" disabled={isMedia && value === "anthropic"} onClick={() => setProtocolChoice(value)} title={isMedia && value === "anthropic" ? t("Media generation is only available on the OpenAI API.") : undefined} className={`cursor-pointer rounded-md px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${protocol === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
+            <div className="flex w-fit rounded-lg border bg-background p-1">{([['openai', 'OpenAI'], ['anthropic', 'Anthropic']] as const).map(([value, label]) => <button key={value} type="button" disabled={(isMedia || isWebTool) && value === "anthropic"} onClick={() => setProtocolChoice(value)} title={(isMedia || isWebTool) && value === "anthropic" ? t(isWebTool ? "Web tools are available through the native REST API and MCP." : "Media generation is only available on the OpenAI API.") : undefined} className={`cursor-pointer rounded-md px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${protocol === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
             <button type="button" onClick={() => copy(exampleCode, "example")} className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-primary hover:text-primary/80">{copied === "example" ? <Check className="size-4" /> : <Copy className="size-4" />}{copied === "example" ? t("Copied") : t("Copy")}</button>
           </div>
         </div>
@@ -263,7 +288,7 @@ console.log(response.choices[0].message.content);`}`,
             ? <pre>{t("Loading your API setup…")}</pre>
             : <CodeEditor value={exampleCode} onChange={setDraft} />}
         </div>
-        <div className="flex items-center gap-2 border-t px-6 py-4 text-xs text-muted-foreground"><ExternalLink className="size-3.5" />{protocol === "anthropic" ? t("The same API key works with the Anthropic SDK and Claude Code.") : t("The same API key works with OpenAI-compatible SDKs.")}</div>
+        <div className="flex items-center gap-2 border-t px-6 py-4 text-xs text-muted-foreground"><ExternalLink className="size-3.5" />{isWebTool ? t("The same API key works with native REST and the remote MCP tools.") : protocol === "anthropic" ? t("The same API key works with the Anthropic SDK and Claude Code.") : t("The same API key works with OpenAI-compatible SDKs.")}</div>
       </section>
     </div>
   </div>

@@ -18,13 +18,17 @@ const (
 	// ambience); ModelTypeMusic is music generation. Both produce hosted
 	// files through the async task API, and both price per generated file
 	// plus per second of output.
-	ModelTypeAudio = "audio"
-	ModelTypeMusic = "music"
+	ModelTypeAudio   = "audio"
+	ModelTypeMusic   = "music"
+	ModelTypeSearch  = "search"
+	ModelTypeFetch   = "fetch"
+	ModelTypeBrowser = "browser"
 )
 
-// Media billing modes describe where an audio/music model's provider-cost
-// usage comes from. The unit-priced modes both store a USD-per-1K rate in
-// CreditPriceMicroUSDPerK; they differ in where the quantity comes from.
+// Usage billing modes describe where an audio, music, search, or fetch
+// model's provider cost comes from. The unit-priced modes both store a
+// USD-per-1K rate in CreditPriceMicroUSDPerK; they differ in where the
+// quantity comes from.
 const (
 	BillingModeMedia           = "media"
 	BillingModeInputCharacters = "input_characters"
@@ -33,7 +37,7 @@ const (
 
 func IsValidModelType(t string) bool {
 	switch t {
-	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic:
+	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic, ModelTypeSearch, ModelTypeFetch, ModelTypeBrowser:
 		return true
 	}
 	return false

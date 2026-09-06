@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,7 +19,7 @@ type TestProviderRequest struct {
 	ProviderID               int      `json:"provider_id"` // use stored key when Key is empty
 	BaseURL                  string   `json:"base_url"`
 	Models                   []string `json:"models" binding:"required"`
-	ModelType                string   `json:"model_type"` // "chat" (default), "image", "video", "audio" or "music"
+	ModelType                string   `json:"model_type"` // "chat" (default), "image", "video", "audio", "music", "search", "fetch" or "browser"
 	OpenRouterOrder          []string `json:"openrouter_order"`
 	OpenRouterOnly           []string `json:"openrouter_only"`
 	OpenRouterIgnore         []string `json:"openrouter_ignore"`
@@ -49,8 +50,12 @@ func TestProvider(c *gin.Context) {
 			req.Key = stored.Key
 		}
 	}
-	if req.Key == "" {
+	if req.Key == "" && req.Type != model.ProviderTypeSearXNG {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
+		return
+	}
+	if req.Type == model.ProviderTypeSearXNG && strings.TrimSpace(req.BaseURL) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
 		return
 	}
 	if req.ModelType == "" {
@@ -130,6 +135,58 @@ func TestProvider(c *gin.Context) {
 // serves the model, and returns a warning for anything odd but non-fatal.
 // Image tests trigger a real 1-image generation, which may incur upstream cost.
 func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType string) (string, error) {
+	if modelType == model.ModelTypeBrowser {
+		browser, ok := provider.(relay.CloudBrowserProvider)
+		if !ok {
+			return "", fmt.Errorf("provider type %s does not support cloud browser sessions", model.ProviderTypeName(p.Type))
+		}
+		session, err := browser.CreateBrowserSession(context.Background(), p, &relay.CloudBrowserCreateRequest{
+			TimeoutSeconds: 60, ViewportWidth: 800, ViewportHeight: 600,
+		})
+		if err != nil {
+			return "", err
+		}
+		if err := browser.ReleaseBrowserSession(context.Background(), p, session.ID, session.ProjectID); err != nil {
+			return "", fmt.Errorf("session created but could not be released: %w", err)
+		}
+		if session.ConnectURL == "" {
+			return "", fmt.Errorf("upstream returned no cloud browser connection URL")
+		}
+		return "", nil
+	}
+
+	if modelType == model.ModelTypeSearch {
+		search, ok := provider.(relay.WebSearchProvider)
+		if !ok {
+			return "", fmt.Errorf("provider type %s does not support web search", model.ProviderTypeName(p.Type))
+		}
+		maxResults := 1
+		result, err := search.Search(context.Background(), p, &relay.WebSearchRequest{Model: modelID, Query: "gRouter", MaxResults: &maxResults})
+		if err != nil {
+			return "", err
+		}
+		if result == nil || len(result.Results) == 0 {
+			return "", fmt.Errorf("upstream returned no search results")
+		}
+		return "", nil
+	}
+
+	if modelType == model.ModelTypeFetch {
+		fetch, ok := provider.(relay.WebFetchProvider)
+		if !ok {
+			return "", fmt.Errorf("provider type %s does not support web fetch", model.ProviderTypeName(p.Type))
+		}
+		maxCharacters := 512
+		result, err := fetch.Fetch(context.Background(), p, &relay.WebFetchRequest{Model: modelID, URLs: []string{"https://example.com"}, MaxCharacters: &maxCharacters})
+		if err != nil {
+			return "", err
+		}
+		if result == nil || len(result.Results) == 0 {
+			return "", fmt.Errorf("upstream returned no fetched pages")
+		}
+		return "", nil
+	}
+
 	if modelType == model.ModelTypeAudio || modelType == model.ModelTypeMusic {
 		return runMediaModelTest(provider, p, modelID, modelType)
 	}

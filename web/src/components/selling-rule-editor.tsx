@@ -12,7 +12,7 @@ export function SellingRuleEditor({ modelType, rules, onChange }: Props) {
   const { t } = useI18n()
   const setRule = (index: number, patch: Partial<SellingRuleRow>) => onChange(rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule))
   const addRule = () => {
-    const key = modelType === "video" ? "resolution" : modelType === "image" ? "quality" : modelType === "audio" ? "voice" : modelType === "music" ? "instrumental" : "params.variant"
+    const key = modelType === "video" ? "resolution" : modelType === "image" ? "quality" : modelType === "audio" ? "voice" : modelType === "music" ? "instrumental" : modelType === "search" ? "mode" : modelType === "fetch" ? "format" : "params.variant"
     const rule: SellingRuleRow = { name: "", condition_logic: "all", conditions: [{ key, operator: "equals", value: "" }], charges: defaultSellingCharges(modelType) }
     const fallbackIndex = rules.findIndex(item => item.conditions.length === 0)
     const next = [...rules]

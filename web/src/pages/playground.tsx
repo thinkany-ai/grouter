@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { SendHorizontal, Trash2, Loader2, XCircle, Plus, X, Braces, AudioLines, Upload } from "lucide-react"
+import { SendHorizontal, Trash2, Loader2, XCircle, Plus, X, Braces, AudioLines } from "lucide-react"
 import { listApiKeys, listPlaygroundModels, type ApiKey } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -9,7 +9,6 @@ import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/components/ui/toast"
 import { useI18n } from "@/lib/i18n"
@@ -24,7 +23,7 @@ const MEDIA_POLL_MS = 3000
 const MEDIA_JOB_PATHS: Record<string, string> = {
   video: "videos/generations",
   audio: "audios/generations",
-  music: "music",
+  music: "music/generations",
 }
 
 // Non-text model types, in the order they are grouped in the model picker.
@@ -35,6 +34,13 @@ const MEDIA_MODEL_GROUPS = [
   { type: "audio", groupLabel: "Audio models", badge: "Audio generation", emptyHint: "Describe the audio to generate. Rendering can take a while.", placeholder: "Gentle ocean waves on a quiet beach…" },
   { type: "music", groupLabel: "Music models", badge: "Music generation", emptyHint: "Describe the music to generate. Rendering can take a while.", placeholder: "Upbeat lo-fi hip hop with a warm Rhodes piano…" },
 ] as const
+
+const TOOL_MODEL_GROUPS = [
+  { type: "search", groupLabel: "Search models", badge: "Web search", emptyHint: "Enter a query to search the web.", placeholder: "What changed in the latest gRouter release?" },
+  { type: "fetch", groupLabel: "Fetch models", badge: "Web fetch", emptyHint: "Enter one URL per line to extract page content.", placeholder: "https://example.com/docs" },
+] as const
+
+const NON_CHAT_MODEL_GROUPS = [...MEDIA_MODEL_GROUPS, ...TOOL_MODEL_GROUPS]
 
 // Markdown rendering for assistant replies, styled inline (no typography plugin)
 function Markdown({ children }: { children: string }) {
@@ -64,29 +70,7 @@ function Markdown({ children }: { children: string }) {
   >{children}</ReactMarkdown>
 }
 interface ChatMessage { role: "user" | "assistant"; content: string; reasoning?: string; images?: string[]; videos?: string[]; audios?: string[]; raw?: unknown }
-interface LastCall { promptTokens: number; cachedTokens: number; completionTokens: number; durationMs: number }
-interface AudioOptions {
-  voice: string
-  duration: string
-  responseFormat: string
-  referenceURL: string
-  referenceData: string
-  referenceName: string
-  lyrics: string
-  instrumental: boolean
-}
-
-const EMPTY_AUDIO_OPTIONS: AudioOptions = {
-  voice: "",
-  duration: "",
-  responseFormat: "",
-  referenceURL: "",
-  referenceData: "",
-  referenceName: "",
-  lyrics: "",
-  instrumental: false,
-}
-
+interface LastCall { promptTokens: number; cachedTokens: number; completionTokens: number; durationMs: number; usageText?: string }
 export default function PlaygroundPage() {
   const { t } = useI18n()
   const { toast } = useToast()
@@ -102,9 +86,7 @@ export default function PlaygroundPage() {
   const [lastCall, setLastCall] = useState<LastCall | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [jsonView, setJsonView] = useState<{ title: string; data: unknown } | null>(null)
-  const [audioOptions, setAudioOptions] = useState<AudioOptions>(EMPTY_AUDIO_OPTIONS)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const audioFileRef = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async () => {
     try {
@@ -113,9 +95,10 @@ export default function PlaygroundPage() {
       // Both public routes and atomic models are callable. Keeping both here
       // is especially important for audio providers, which are often tested
       // directly before a public route is created.
-      setModels(list)
+      const supported = list.filter(model => model.type !== "browser")
+      setModels(supported)
       setSelectedKey(k => k || (keys.find(x => x.status === 1)?.key ?? ""))
-      setSelectedModel(m => m || (list[0]?.name ?? ""))
+      setSelectedModel(m => m || (supported[0]?.name ?? ""))
     } catch (err) {
       toast({ title: t("Failed to load playground data"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
     }
@@ -125,29 +108,14 @@ export default function PlaygroundPage() {
   const modelType = useMemo(() => models.find(m => m.name === selectedModel)?.type ?? "chat", [models, selectedModel])
   // Non-null for the media types, and what drives their prompts and badges
   const mediaGroup = MEDIA_MODEL_GROUPS.find(g => g.type === modelType)
+  const toolGroup = TOOL_MODEL_GROUPS.find(g => g.type === modelType)
+  const surfaceGroup = mediaGroup ?? toolGroup
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }) }, [messages, sending])
 
   const setParamAt = (i: number, patch: Partial<{ key: string; value: string }>) => setParams(prev => prev.map((p, idx) => idx === i ? { ...p, ...patch } : p))
   const addParam = () => setParams(prev => [...prev, { key: "", value: "" }])
   const removeParamAt = (i: number) => setParams(prev => prev.filter((_, idx) => idx !== i))
-  const setAudioOption = <K extends keyof AudioOptions>(key: K, value: AudioOptions[K]) =>
-    setAudioOptions(prev => ({ ...prev, [key]: value }))
-  const clearReferenceAudio = () => {
-    setAudioOptions(prev => ({ ...prev, referenceData: "", referenceName: "" }))
-    if (audioFileRef.current) audioFileRef.current.value = ""
-  }
-  const selectReferenceAudio = (file?: File) => {
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => setAudioOptions(prev => ({
-      ...prev,
-      referenceData: typeof reader.result === "string" ? reader.result : "",
-      referenceName: file.name,
-    }))
-    reader.onerror = () => setError(t("Failed to read audio file"))
-    reader.readAsDataURL(file)
-  }
   // Values keep their JSON type when parseable ("0.2" -> number), else string
   const extraPayload = () => {
     const obj: Record<string, unknown> = {}
@@ -176,24 +144,46 @@ export default function PlaygroundPage() {
       else providerParams[key] = value
     }
     if (Object.keys(providerParams).length) payload.params = providerParams
-    if (modelType !== "audio" && modelType !== "music") return payload
-
-    if (audioOptions.duration.trim()) payload.duration = audioOptions.duration.trim()
-    if (audioOptions.responseFormat.trim()) payload.response_format = audioOptions.responseFormat.trim()
-    const referenceAudio = audioOptions.referenceData || audioOptions.referenceURL.trim()
-    if (referenceAudio) payload.audio = referenceAudio
-    if (modelType === "audio" && audioOptions.voice.trim()) payload.voice = audioOptions.voice.trim()
-    if (modelType === "music") {
-      if (audioOptions.lyrics.trim()) payload.lyrics = audioOptions.lyrics.trim()
-      if (audioOptions.instrumental) payload.instrumental = true
-    }
     return payload
+  }
+  const webToolPayload = (text: string) => {
+    const payload: Record<string, unknown> = modelType === "search"
+      ? { model: selectedModel, query: text }
+      : { model: selectedModel, urls: text.split(/\r?\n/).map(value => value.trim()).filter(Boolean) }
+    const standard = modelType === "search"
+      ? new Set(["max_results", "mode", "topic", "time_range", "start_date", "end_date", "include_domains", "exclude_domains", "language", "country", "safe_search", "include_content"])
+      : new Set(["format", "mode", "max_characters"])
+    const providerParams: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(extraPayload())) {
+      if (standard.has(key)) payload[key] = value
+      else providerParams[key] = value
+    }
+    if (Object.keys(providerParams).length) payload.params = providerParams
+    return payload
+  }
+
+  const webToolMarkdown = (body: Record<string, unknown>) => {
+    const results = Array.isArray(body.results) ? body.results as Record<string, unknown>[] : []
+    const sections = results.map((item, index) => {
+      const url = typeof item.url === "string" ? item.url : ""
+      const rawTitle = typeof item.title === "string" && item.title ? item.title : url || `Result ${index + 1}`
+      const title = rawTitle.replaceAll("[", "").replaceAll("]", "")
+      const heading = url ? `### [${title}](${url})` : `### ${title}`
+      const content = modelType === "fetch"
+        ? (typeof item.content === "string" ? item.content : "")
+        : (typeof item.snippet === "string" && item.snippet ? item.snippet : typeof item.content === "string" ? item.content : "")
+      return `${heading}\n\n${content}`.trim()
+    })
+    const answer = typeof body.answer === "string" && body.answer ? body.answer : ""
+    const failed = Array.isArray(body.failed_results)
+      ? (body.failed_results as Record<string, unknown>[]).map(item => `- ${String(item.url ?? "")}: ${String(item.error ?? "Request failed")}`)
+      : []
+    return [answer, ...sections, failed.length ? `### Failed URLs\n\n${failed.join("\n")}` : ""].filter(Boolean).join("\n\n") || t("(empty response)")
   }
 
   const send = async () => {
     const text = input.trim()
-    const hasMusicLyrics = modelType === "music" && !!audioOptions.lyrics.trim()
-    if ((!text && !hasMusicLyrics) || sending) return
+    if (!text || sending) return
     if (!selectedKey) { setError(t("Create an API key first")); return }
     if (!selectedModel) { setError(t("Pick a model first")); return }
     setError(null)
@@ -201,10 +191,23 @@ export default function PlaygroundPage() {
     setSending(true)
     const started = performance.now()
     try {
-      if (MEDIA_JOB_PATHS[modelType]) {
+      if (modelType === "search" || modelType === "fetch") {
+        const toolPayload = webToolPayload(text)
+        setMessages(prev => [...prev, { role: "user", content: text, raw: toolPayload }])
+        const res = await fetch(`/api/v1/web/${modelType}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${selectedKey}`, "X-App-Name": "playground" },
+          body: JSON.stringify(toolPayload),
+        })
+        const body = await res.json()
+        if (!res.ok) throw new Error(body?.error?.message || `API error ${res.status}`)
+        const resultCount = Number(body?.usage?.results ?? body?.results?.length ?? 0)
+        setMessages(prev => [...prev, { role: "assistant", content: webToolMarkdown(body), raw: body }])
+        setLastCall({ promptTokens: 0, cachedTokens: 0, completionTokens: 0, durationMs: Math.round(performance.now() - started), usageText: `${resultCount.toLocaleString()} ${t("results")}` })
+      } else if (MEDIA_JOB_PATHS[modelType]) {
         const jobPath = MEDIA_JOB_PATHS[modelType]
         const jobPayload = mediaPayload(text)
-        setMessages(prev => [...prev, { role: "user", content: text || audioOptions.lyrics.trim(), raw: jobPayload }])
+        setMessages(prev => [...prev, { role: "user", content: text, raw: jobPayload }])
         const res = await fetch(`/api/v1/${jobPath}`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${selectedKey}`, "X-App-Name": "playground" },
@@ -330,60 +333,17 @@ export default function PlaygroundPage() {
           <Select value={selectedModel} onValueChange={v => { setSelectedModel(String(v)); setMessages([]); setLastCall(null); setError(null) }} items={models.map(m => ({ value: m.name, label: m.name }))}>
             <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {models.some(m => !MEDIA_MODEL_GROUPS.some(g => g.type === m.type)) && <SelectGroup>
+              {models.some(m => !NON_CHAT_MODEL_GROUPS.some(g => g.type === m.type)) && <SelectGroup>
                 <SelectLabel>{t("Text models")}</SelectLabel>
-                {models.filter(m => !MEDIA_MODEL_GROUPS.some(g => g.type === m.type)).map(m => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
+                {models.filter(m => !NON_CHAT_MODEL_GROUPS.some(g => g.type === m.type)).map(m => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
               </SelectGroup>}
-              {MEDIA_MODEL_GROUPS.map(group => models.some(m => m.type === group.type) && <SelectGroup key={group.type}>
+              {NON_CHAT_MODEL_GROUPS.map(group => models.some(m => m.type === group.type) && <SelectGroup key={group.type}>
                 <SelectLabel>{t(group.groupLabel)}</SelectLabel>
                 {models.filter(m => m.type === group.type).map(m => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
               </SelectGroup>)}
             </SelectContent>
           </Select>
-          {mediaGroup && <Badge variant="secondary" className="w-fit">{t(mediaGroup.badge)}</Badge>}</div>
-        {(modelType === "audio" || modelType === "music") && <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-          <div className="flex items-center gap-2">
-            <AudioLines className="h-4 w-4 text-primary"/>
-            <Label>{t(modelType === "audio" ? "Audio options" : "Music options")}</Label>
-          </div>
-          {modelType === "audio" && <div className="grid gap-1.5">
-            <Label className="text-xs">{t("Voice")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label>
-            <Input value={audioOptions.voice} onChange={e => setAudioOption("voice", e.target.value)} placeholder="Rachel / voice-id"/>
-          </div>}
-          {modelType === "music" && <div className="grid gap-1.5">
-            <Label className="text-xs">{t("Lyrics")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label>
-            <Textarea rows={3} value={audioOptions.lyrics} onChange={e => setAudioOption("lyrics", e.target.value)} placeholder={t("Paste lyrics here…")} className="resize-y"/>
-            <div className="flex items-center justify-between rounded-md border bg-card px-2.5 py-2">
-              <Label className="text-xs">{t("Instrumental")}</Label>
-              <Switch checked={audioOptions.instrumental} onCheckedChange={v => setAudioOption("instrumental", v)} aria-label="Instrumental"/>
-            </div>
-          </div>}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="grid gap-1.5">
-              <Label className="text-xs">{t("Duration")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label>
-              <Input type="number" min="0" step="0.1" value={audioOptions.duration} onChange={e => setAudioOption("duration", e.target.value)} placeholder="10"/>
-            </div>
-            <div className="grid gap-1.5">
-              <Label className="text-xs">{t("Format")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label>
-              <Input value={audioOptions.responseFormat} onChange={e => setAudioOption("responseFormat", e.target.value)} placeholder="mp3"/>
-            </div>
-          </div>
-          <div className="grid gap-1.5">
-            <Label className="text-xs">{t("Reference audio")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label>
-            <input ref={audioFileRef} type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" className="hidden" onChange={e => selectReferenceAudio(e.target.files?.[0])}/>
-            {audioOptions.referenceName
-              ? <div className="flex h-9 items-center gap-2 rounded-lg border bg-card px-2.5 text-xs">
-                  <AudioLines className="h-3.5 w-3.5 text-primary"/>
-                  <span className="min-w-0 flex-1 truncate">{audioOptions.referenceName}</span>
-                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={clearReferenceAudio} aria-label="Remove reference audio"><X className="h-3.5 w-3.5"/></Button>
-                </div>
-              : <Button type="button" variant="outline" size="sm" className="w-full" onClick={() => audioFileRef.current?.click()}>
-                  <Upload className="h-3.5 w-3.5"/>{t("Upload audio")}
-                </Button>}
-            <Input value={audioOptions.referenceURL} onChange={e => setAudioOption("referenceURL", e.target.value)} placeholder={t("Or paste an audio URL…")} disabled={!!audioOptions.referenceData}/>
-            <p className="text-[11px] leading-4 text-muted-foreground">{t("For continuation, cover, or voice cloning. The uploaded file takes priority over the URL.")}</p>
-          </div>
-        </div>}
+          {surfaceGroup && <Badge variant="secondary" className="w-fit">{t(surfaceGroup.badge)}</Badge>}</div>
         <div className="grid gap-2">
           <div className="flex items-center justify-between"><Label>{t("Params")}</Label><Button variant="outline" size="sm" onClick={addParam}><Plus className="mr-1 h-3.5 w-3.5"/>{t("Add")}</Button></div>
           {params.length === 0 && <p className="rounded-md border border-dashed px-2 py-2 text-center text-xs text-muted-foreground">{t("No extra params.")}</p>}
@@ -396,7 +356,7 @@ export default function PlaygroundPage() {
         {lastCall && <div className="space-y-1 rounded-md border bg-muted/25 p-3 text-xs text-muted-foreground">
           <div className="font-medium text-foreground">{t("Last request")}</div>
           <div>{lastCall.durationMs.toLocaleString()} ms</div>
-          <div>{lastCall.promptTokens.toLocaleString()} in{lastCall.cachedTokens > 0 && ` (${lastCall.cachedTokens.toLocaleString()} cached)`} · {lastCall.completionTokens.toLocaleString()} out</div>
+          <div>{lastCall.usageText ?? <>{lastCall.promptTokens.toLocaleString()} in{lastCall.cachedTokens > 0 && ` (${lastCall.cachedTokens.toLocaleString()} cached)`} · {lastCall.completionTokens.toLocaleString()} out</>}</div>
         </div>}
         <Button variant="outline" size="sm" className="w-full" onClick={() => { setMessages([]); setLastCall(null); setError(null) }} disabled={!messages.length}><Trash2 className="mr-2 h-3.5 w-3.5"/>{t("Clear conversation")}</Button>
       </div>
@@ -405,7 +365,7 @@ export default function PlaygroundPage() {
       <div className="flex min-h-0 flex-col rounded-lg border bg-card">
         <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden p-4">
           {messages.length === 0 && <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            {mediaGroup ? t(mediaGroup.emptyHint) : t("Send a message to start debugging.")}
+            {surfaceGroup ? t(surfaceGroup.emptyHint) : t("Send a message to start debugging.")}
           </div>}
           {messages.map((m, i) => <div key={i} className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
             <div className={m.role === "user"
@@ -433,20 +393,20 @@ export default function PlaygroundPage() {
               </div>}
             </div>
           </div>)}
-          {sending && mediaGroup && <div className="flex justify-start"><div className="rounded-lg border bg-muted/30 px-3.5 py-2.5"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground"/></div></div>}
+          {sending && surfaceGroup && <div className="flex justify-start"><div className="rounded-lg border bg-muted/30 px-3.5 py-2.5"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground"/></div></div>}
         </div>
         {error && <div className="mx-4 mb-2 flex items-start gap-1.5 text-red-600">
           <XCircle className="mt-0.5 h-4 w-4 shrink-0"/>
           <span className="max-h-16 overflow-y-auto break-words font-mono text-xs leading-relaxed">{error}</span>
         </div>}
         <div className="flex items-stretch gap-2 border-t p-3">
-          <Textarea rows={1} value={input} placeholder={mediaGroup ? t(mediaGroup.placeholder) : t("Type a message… (Enter to send, Shift+Enter for newline)")}
+          <Textarea rows={1} value={input} placeholder={surfaceGroup ? t(surfaceGroup.placeholder) : t("Type a message… (Enter to send, Shift+Enter for newline)")}
             onChange={e => setInput(e.target.value)}
             onCompositionStart={() => { composingRef.current = true }}
             onCompositionEnd={() => { composingRef.current = false }}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { if (composingRef.current || e.nativeEvent.isComposing) return; e.preventDefault(); send() } }}
             className="min-h-0 flex-1 resize-none"/>
-          <Button onClick={send} disabled={sending || (!input.trim() && !(modelType === "music" && audioOptions.lyrics.trim()))} aria-label="Send" className="h-auto w-12">
+          <Button onClick={send} disabled={sending || !input.trim()} aria-label="Send" className="h-auto w-12">
             {sending ? <Loader2 className="h-4 w-4 animate-spin"/> : <SendHorizontal className="h-4 w-4"/>}
           </Button>
         </div>

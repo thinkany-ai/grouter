@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/grouter/grouter/model"
@@ -40,7 +41,7 @@ type CreateProviderRequest struct {
 	DisplayName              string   `json:"display_name"`
 	Type                     int      `json:"type" binding:"required"`
 	APIType                  string   `json:"api_type"`
-	Key                      string   `json:"key" binding:"required"`
+	Key                      string   `json:"key"`
 	BaseURL                  string   `json:"base_url"`
 	Models                   []string `json:"models"`
 	Priority                 int      `json:"priority"`
@@ -55,6 +56,14 @@ func CreateProvider(c *gin.Context) {
 	var req CreateProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Type != model.ProviderTypeSearXNG && strings.TrimSpace(req.Key) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
+		return
+	}
+	if req.Type == model.ProviderTypeSearXNG && strings.TrimSpace(req.BaseURL) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
 		return
 	}
 
@@ -165,6 +174,14 @@ func UpdateProvider(c *gin.Context) {
 	}
 	if req.OpenRouterAllowFallbacks != nil {
 		p.OpenRouterAllowFallbacks = req.OpenRouterAllowFallbacks
+	}
+	if p.Type != model.ProviderTypeSearXNG && strings.TrimSpace(p.Key) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
+		return
+	}
+	if p.Type == model.ProviderTypeSearXNG && strings.TrimSpace(p.BaseURL) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
+		return
 	}
 
 	if err := model.UpdateProvider(p); err != nil {

@@ -3,7 +3,7 @@ package model
 import "testing"
 
 func TestIsValidModelType(t *testing.T) {
-	for _, valid := range []string{ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic} {
+	for _, valid := range []string{ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic, ModelTypeSearch, ModelTypeFetch, ModelTypeBrowser} {
 		if !IsValidModelType(valid) {
 			t.Errorf("%q should be a valid model type", valid)
 		}

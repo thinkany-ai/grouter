@@ -24,6 +24,7 @@ type ChargeRow = { unit: ChargeUnit; price: string; condition_logic: ConditionLo
 type PricingRuleRow = { name: string; condition_logic: ConditionLogic; conditions: PricingConditionRow[]; upstream_model: string; params: ParamRow[]; charges: ChargeRow[] }
 const FAL_PROVIDER_TYPE = 7
 const ELEVENLABS_PROVIDER_TYPE = 14
+const BROWSERBASE_PROVIDER_TYPE = 18
 const CHARGE_UNIT_OPTIONS: { value: ChargeUnit; label: string; suffix: string }[] = [
   { value: "request", label: "Per request", suffix: "/ request" },
   { value: "output", label: "Per generated output", suffix: "/ output" },
@@ -49,6 +50,9 @@ const CONDITION_PATHS: Record<string, string[]> = {
   video: ["first_image_url", "last_image_url", "reference_image_urls", "reference_audio_urls", "reference_video_urls", "resolution", "aspect_ratio", "duration", "quality", "generate_audio", "params.variant"],
   audio: ["audio", "voice", "duration", "response_format", "params.variant"],
   music: ["audio", "lyrics", "instrumental", "duration", "params.variant"],
+  search: ["mode", "topic", "time_range", "start_date", "end_date", "include_domains", "exclude_domains", "language", "country", "safe_search", "include_content", "max_results", "params.variant"],
+  fetch: ["mode", "format", "max_characters", "urls", "url_count", "params.variant"],
+  browser: ["operation", "timeout_seconds", "region", "viewport_width", "viewport_height", "proxies", "params.project_id", "params.variant"],
 }
 type Form = { provider_id: string; name: string; display_name: string; model_type: string; pricingRules: PricingRuleRow[]; params: ParamRow[]; enabled: boolean }
 
@@ -129,6 +133,9 @@ const mergeParamRows = (base: ParamRow[], override: ParamRow[]) => {
 
 const configuredUpstream = (form: Form) => (form.pricingRules.find(rule => rule.conditions.length === 0) ?? form.pricingRules[0])?.upstream_model.trim() ?? ""
 
+const browserUpstream = (modelType: string, provider: Provider | undefined, current: string) =>
+  modelType === "browser" && provider?.type === BROWSERBASE_PROVIDER_TYPE && !current.trim() ? "browser" : current
+
 const parseTypedValue = (value: string): unknown => {
   try { return JSON.parse(value) } catch { return value }
 }
@@ -155,9 +162,11 @@ const rulesFromLegacyModel = (m: ProviderModel): PricingRuleRow[] => {
       add("output", perOutput, true); add("second", perSecond, true)
     }
     add("input_tokens", m.input_price_micro_usd_per_m); add("output_tokens", m.output_price_micro_usd_per_m)
-  } else {
+  } else if (m.model_type === "video") {
     add("output", m.video_price_micro_usd, true); add("second", m.video_price_micro_usd_per_second, true)
     add("input_tokens", m.input_price_micro_usd_per_m); add("output_tokens", m.output_price_micro_usd_per_m)
+  } else {
+    add("request", 0, true)
   }
   return [{ name: "", condition_logic: "all", conditions: [], upstream_model: "", params: [], charges: charges.length ? charges : defaultCharges(m.model_type) }]
 }
@@ -395,7 +404,7 @@ export default function ModelsPage() {
   const addParam = () => setForm(f => ({ ...f, params: [...f.params, { key: "", value: "" }] }))
   const removeParamAt = (i: number) => setForm(f => ({ ...f, params: f.params.filter((_, idx) => idx !== i) }))
   const addPricingRule = () => setForm(f => {
-    const key = f.model_type === "video" ? "first_image_url" : f.model_type === "image" ? "image" : f.model_type === "audio" || f.model_type === "music" ? "audio" : "params.variant"
+    const key = f.model_type === "video" ? "first_image_url" : f.model_type === "image" ? "image" : f.model_type === "audio" || f.model_type === "music" ? "audio" : f.model_type === "search" ? "mode" : f.model_type === "fetch" ? "format" : "params.variant"
     const rule: PricingRuleRow = { name: "", condition_logic: "all", conditions: [{ key, operator: "not_empty", value: "" }], upstream_model: configuredUpstream(f), params: [], charges: defaultCharges(f.model_type) }
     const fallbackIndex = f.pricingRules.findIndex(item => item.conditions.length === 0)
     const pricingRules = [...f.pricingRules]
@@ -552,14 +561,16 @@ export default function ModelsPage() {
       <div className="grid grid-cols-2 gap-4"><div className="grid gap-2"><Label>{t("Provider")}</Label>
         <Select value={form.provider_id} onValueChange={v => setForm(f => {
           const provider = providers.find(p => p.id === Number(v))
-          return suggestKnownPricing({...f, provider_id:String(v)}, provider)
+          const upstream = browserUpstream(f.model_type, provider, configuredUpstream(f))
+          return suggestKnownPricing({...f, provider_id:String(v), pricingRules: f.pricingRules.map(rule => rule.conditions.length === 0 ? {...rule, upstream_model: upstream} : rule)}, provider)
         })} items={providers.map(p => ({ value: String(p.id), label: p.name }))}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>{providers.map(p => <SelectItem key={p.id} value={String(p.id)}>{p.name}</SelectItem>)}</SelectContent>
         </Select></div><div className="grid gap-2"><Label>{t("Type")}</Label>
         <Select value={form.model_type} onValueChange={v => setForm(f => {
           const modelType = String(v)
-          return suggestKnownPricing({...f, model_type: modelType, pricingRules: [defaultRule(modelType, configuredUpstream(f))]}, selectedProvider)
+          const upstream = browserUpstream(modelType, selectedProvider, configuredUpstream(f))
+          return suggestKnownPricing({...f, model_type: modelType, pricingRules: [defaultRule(modelType, upstream)]}, selectedProvider)
         })} items={MODEL_TYPE_OPTIONS.map(o => ({ value: o.value, label: t(o.label) }))}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>{MODEL_TYPE_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{t(o.label)}</SelectItem>)}</SelectContent>
@@ -620,7 +631,7 @@ export default function ModelsPage() {
               <div className="hidden pt-8 text-center font-mono text-sm font-semibold text-indigo-400 lg:block">→</div>
               <div className="space-y-2 rounded-md border border-violet-100 bg-violet-50/35 p-2.5 dark:border-violet-950 dark:bg-violet-950/20">
                 <div className="flex items-center justify-between"><span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-violet-700 dark:text-violet-300">{t("Call provider")}</span><Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => addRuleParam(ruleIndex)}><Plus className="mr-1 h-3 w-3"/>{t("Default param")}</Button></div>
-                <div className="grid gap-1"><span className="text-[10px] font-medium text-muted-foreground">{t("Provider model")}</span><Input value={rule.upstream_model} onChange={e => setRuleEndpoint(ruleIndex, e.target.value)} placeholder="minimax/h3/image-to-video" className="h-8 font-mono text-xs"/></div>
+                <div className="grid gap-1"><span className="text-[10px] font-medium text-muted-foreground">{t("Provider model")}</span><Input value={rule.upstream_model} onChange={e => setRuleEndpoint(ruleIndex, e.target.value)} placeholder={form.model_type === "browser" ? "browser" : "minimax/h3/image-to-video"} className="h-8 font-mono text-xs"/></div>
                 {rule.params.length === 0 && <p className="rounded-md border border-dashed border-violet-200 bg-background/70 px-2.5 py-2 text-[11px] leading-4 text-muted-foreground">{t("No default parameters for this variant.")}</p>}
                 {rule.params.map((param, paramIndex) => <div key={paramIndex} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_28px] items-center gap-1.5">
                   <Input value={param.key} onChange={e => setRuleParamAt(ruleIndex, paramIndex, { key: e.target.value })} placeholder="duration" className="h-8 font-mono text-xs"/>

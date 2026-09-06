@@ -7,7 +7,11 @@ import { useI18n } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
 function MethodBadge({ method }: { method: string }) {
-  const color = method === "GET" ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400" : "bg-primary/10 text-primary"
+  const color = method === "GET"
+    ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+    : method === "DELETE"
+      ? "bg-red-500/10 text-red-600 dark:text-red-400"
+      : "bg-primary/10 text-primary"
   return <span className={`rounded-md px-2 py-0.5 font-mono text-xs font-bold ${color}`}>{method}</span>
 }
 
@@ -38,9 +42,10 @@ function CodeBlock({ code, label }: { code: string; label?: string }) {
 }
 
 type ParamRow = { name: string; type: string; description: string }
+type EndpointRow = { method: string; path: string; description: string }
 
 function ParamTable({ title, rows }: { title: string; rows: ParamRow[] }) {
-  return <div className="overflow-hidden rounded-lg border">
+  return <div className="overflow-x-auto rounded-lg border">
     <div className="border-b bg-muted/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{title}</div>
     <table className="w-full text-sm">
       <tbody>
@@ -50,6 +55,21 @@ function ParamTable({ title, rows }: { title: string; rows: ParamRow[] }) {
             <span className="ml-2 text-xs text-muted-foreground">{row.type}</span>
           </td>
           <td className="px-3 py-2 align-top text-[13px] leading-5 text-muted-foreground">{row.description}</td>
+        </tr>)}
+      </tbody>
+    </table>
+  </div>
+}
+
+function EndpointTable({ title, rows }: { title: string; rows: EndpointRow[] }) {
+  return <div className="overflow-x-auto rounded-lg border">
+    <div className="border-b bg-muted/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{title}</div>
+    <table className="w-full min-w-[640px] text-sm">
+      <tbody>
+        {rows.map((row) => <tr key={`${row.method}-${row.path}`} className="border-b last:border-b-0">
+          <td className="w-20 px-3 py-2.5 align-top"><MethodBadge method={row.method} /></td>
+          <td className="w-[46%] px-3 py-2.5 align-top"><code className="break-all font-mono text-[13px]">{row.path}</code></td>
+          <td className="px-3 py-2.5 text-[13px] leading-5 text-muted-foreground">{row.description}</td>
         </tr>)}
       </tbody>
     </table>
@@ -99,21 +119,56 @@ export default function DocsPage() {
 
   const baseURL = apiBaseURL || "https://your-gateway/api/v1"
   const anthropicBaseURL = apiBaseURL ? apiBaseURL.replace(/\/v1\/?$/, "") + "/anthropic" : "https://your-gateway/api/anthropic"
+  const mcpURL = apiBaseURL ? apiBaseURL.replace(/\/(?:api\/)?v1\/?$/, "") + "/mcp" : "https://your-gateway/mcp"
 
   const nav: Array<{ id: string; label: string }> = [
     { id: "auth", label: t("Authentication") },
+    { id: "endpoints", label: t("Supported endpoints") },
+    { id: "capabilities", label: t("Discover capabilities") },
+    { id: "mcp", label: t("Remote MCP") },
     { id: "models", label: t("List models") },
     { id: "chat", label: t("Chat completions") },
     { id: "anthropic", label: t("Anthropic messages") },
     { id: "images", label: t("Image generation") },
-    { id: "images-edit", label: t("Image edit (image-to-image)") },
-    { id: "images-async", label: t("Async image generation") },
-    { id: "images-poll", label: t("Poll an async task") },
     { id: "videos", label: t("Video generation") },
-    { id: "videos-poll", label: t("Poll a video job") },
-    { id: "videos-content", label: t("Download a video") },
     { id: "audio", label: t("Audio generation") },
     { id: "music", label: t("Music generation") },
+    { id: "search", label: t("Web search") },
+    { id: "fetch", label: t("Web fetch") },
+    { id: "browser", label: t("Browser automation") },
+  ]
+
+  const publicEndpoints: EndpointRow[] = [
+    { method: "GET", path: `${baseURL}/capabilities`, description: t("Discover the stable REST, MCP and CLI capability manifest.") },
+    { method: "GET", path: `${baseURL}/models`, description: t("List models available to the current API key.") },
+    { method: "POST", path: `${baseURL}/chat/completions`, description: t("Create a chat completion or SSE stream.") },
+    { method: "POST", path: `${anthropicBaseURL}/v1/messages`, description: t("Create an Anthropic-native message or event stream.") },
+    { method: "POST", path: `${baseURL}/images/generations`, description: t("Generate or edit an image; optionally create an async task.") },
+    { method: "GET", path: `${baseURL}/images/generations/{id}`, description: t("Get an async image task.") },
+    { method: "POST", path: `${baseURL}/videos/generations`, description: t("Create a video generation task.") },
+    { method: "GET", path: `${baseURL}/videos/generations`, description: t("List recent video tasks.") },
+    { method: "GET", path: `${baseURL}/videos/generations/{id}`, description: t("Get a video task.") },
+    { method: "DELETE", path: `${baseURL}/videos/generations/{id}`, description: t("Delete a video task record.") },
+    { method: "GET", path: `${baseURL}/videos/generations/{id}/content`, description: t("Stream a completed video file.") },
+    { method: "POST", path: `${baseURL}/audios/generations`, description: t("Create a speech, sound-effect or audio generation task.") },
+    { method: "GET", path: `${baseURL}/audios/generations`, description: t("List recent audio tasks.") },
+    { method: "GET", path: `${baseURL}/audios/generations/{id}`, description: t("Get an audio task.") },
+    { method: "DELETE", path: `${baseURL}/audios/generations/{id}`, description: t("Delete an audio task record.") },
+    { method: "GET", path: `${baseURL}/audios/generations/{id}/content`, description: t("Stream a completed audio file.") },
+    { method: "POST", path: `${baseURL}/music/generations`, description: t("Create a music generation task.") },
+    { method: "GET", path: `${baseURL}/music/generations`, description: t("List recent music tasks.") },
+    { method: "GET", path: `${baseURL}/music/generations/{id}`, description: t("Get a music task.") },
+    { method: "DELETE", path: `${baseURL}/music/generations/{id}`, description: t("Delete a music task record.") },
+    { method: "GET", path: `${baseURL}/music/generations/{id}/content`, description: t("Stream a completed music file.") },
+    { method: "POST", path: `${baseURL}/web/search`, description: t("Search the web through a load-balanced provider route.") },
+    { method: "POST", path: `${baseURL}/web/fetch`, description: t("Fetch clean content from one or more web pages.") },
+    { method: "POST", path: `${baseURL}/browser/sessions`, description: t("Create a routed cloud browser session.") },
+    { method: "GET", path: `${baseURL}/browser/sessions/{id}`, description: t("Get a caller-owned browser session.") },
+    { method: "POST", path: `${baseURL}/browser/sessions/{id}/navigate`, description: t("Navigate the cloud browser to a public URL.") },
+    { method: "POST", path: `${baseURL}/browser/sessions/{id}/observe`, description: t("Read page text and interactive element refs.") },
+    { method: "POST", path: `${baseURL}/browser/sessions/{id}/actions`, description: t("Click, type, press, select, scroll, or wait.") },
+    { method: "POST", path: `${baseURL}/browser/sessions/{id}/screenshots`, description: t("Capture the current cloud browser page.") },
+    { method: "DELETE", path: `${baseURL}/browser/sessions/{id}`, description: t("Release the paid cloud browser session.") },
   ]
 
   const chatRequestParams: ParamRow[] = [
@@ -122,16 +177,26 @@ export default function DocsPage() {
     { name: "stream", type: "boolean", description: t("false (default) returns one JSON response; true streams SSE chunks.") },
     { name: "stream_options", type: "object", description: t('Set {"include_usage": true} to receive token usage on the final SSE chunk.') },
     { name: "temperature / top_p / max_tokens / stop", type: "—", description: t("Standard sampling parameters, forwarded to the upstream as-is.") },
+    { name: "tools", type: "array", description: t("OpenAI-compatible function tool definitions.") },
+    { name: "tool_choice", type: "string | object", description: t("Controls whether and which tool the model should call.") },
+    { name: "parallel_tool_calls", type: "boolean", description: t("Allow the model to request multiple tool calls in one turn.") },
+    { name: "prompt_cache_key", type: "string", description: t("OpenAI-compatible cache key; also keeps routing affinity when possible.") },
+    { name: "provider", type: "object", description: t("Optional OpenRouter provider routing controls.") },
     { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and override model defaults.") },
   ]
 
   const imageRequestParams: ParamRow[] = [
     { name: "model", type: "string", description: t("Public model or route name, required.") },
     { name: "prompt", type: "string", description: t("What to generate, required.") },
-    { name: "n / size / quality / style", type: "—", description: t("Standard image parameters. They are available to model cost rules and route selling-price rules.") },
+    { name: "n", type: "integer", description: t("Number of images to generate when the selected model supports it.") },
+    { name: "size / quality / style", type: "string", description: t("Standard image controls, available to routing and pricing rules.") },
+    { name: "response_format / output_format", type: "string", description: t("Requested response representation or image file format.") },
+    { name: "output_compression", type: "integer", description: t("Output compression level when supported by the selected model.") },
+    { name: "background / moderation", type: "string", description: t("OpenAI-compatible background and moderation controls.") },
     { name: "image", type: "string | string[]", description: t("Source image for image-to-image requests: an http(s) URL or a base64 data URI.") },
     { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and route selling-price rules, and override model defaults.") },
     { name: "async", type: "boolean", description: t("Run the image generation as a background task when true.") },
+    { name: "user", type: "string", description: t("Optional end-user identifier forwarded when supported.") },
   ]
 
   const chatResponseFields: ParamRow[] = [
@@ -145,15 +210,17 @@ export default function DocsPage() {
     { name: "model", type: "string", description: t("Public model or route name, required.") },
     { name: "max_tokens", type: "integer", description: t("Maximum tokens to generate, required by the Anthropic protocol.") },
     { name: "messages", type: "array", description: t("Conversation history in Anthropic message format, required.") },
-    { name: "system", type: "string", description: t("Optional system prompt.") },
+    { name: "system", type: "string | array", description: t("Optional system prompt or content blocks.") },
     { name: "stream", type: "boolean", description: t("true streams Anthropic-native SSE events (message_start, content_block_delta, …).") },
+    { name: "temperature / top_p / stop_sequences", type: "—", description: t("Anthropic sampling and stop controls.") },
+    { name: "tools / tool_choice / thinking", type: "—", description: t("Passed through in full when the selected upstream uses the Anthropic protocol.") },
+    { name: "params", type: "object", description: t("Gateway extension for provider-specific inputs and pricing rules.") },
   ]
 
   const videoRequestParams: ParamRow[] = [
     { name: "model", type: "string", description: t("Public model or route name, required.") },
     { name: "prompt", type: "string", description: t("What to generate, required.") },
-    { name: "mode", type: "string", description: t("Optional compatibility discriminator. Normally omit it: any reference_*_urls field selects reference-to-video, first_image_url selects image-to-video, and a request without media inputs selects text-to-video.") },
-    { name: "duration", type: "string | number", description: t('Clip length in seconds, e.g. "8". When omitted, the selected model\'s configured duration default is used. The former seconds key is still accepted for compatibility.') },
+    { name: "duration", type: "string | number", description: t('Clip length in seconds, e.g. "8". When omitted, the selected model\'s configured duration default is used.') },
     { name: "size", type: "string", description: t('Frame size such as "1280x720". Translated to the aspect ratio the upstream expects.') },
     { name: "aspect_ratio", type: "string", description: t('Provider-neutral frame ratio such as "16:9". When both size and aspect_ratio are present, aspect_ratio wins.') },
     { name: "resolution", type: "string", description: t('Provider quality tier such as "768p" or "2K". Available to model cost and route selling-price rules, then forwarded to the provider.') },
@@ -165,7 +232,7 @@ export default function DocsPage() {
     { name: "generate_audio", type: "boolean", description: t("Ask the model to generate synchronized audio when supported. Available to model cost and route selling-price rules.") },
     { name: "params", type: "object", description: t("Escape hatch for provider-specific inputs only. The gateway maps standard video fields and references automatically; caller values override model defaults.") },
     { name: "async", type: "boolean", description: t("true (default) queues the job and returns immediately; false blocks until the clip is ready.") },
-    { name: "seed / n / quality / user", type: "—", description: t("Forwarded when set. Anything else a model supports can be added to the model's default params.") },
+    { name: "seed / n / quality / user", type: "—", description: t("Optional standard controls, forwarded when supported by the selected model.") },
   ]
 
   const videoResponseFields: ParamRow[] = [
@@ -176,20 +243,31 @@ export default function DocsPage() {
     { name: "error", type: "object", description: t("Present when status is failed: the upstream's message, error type, HTTP status and provider.") },
   ]
 
-  // Audio and music share one request and response shape; only the models
-  // and the endpoint differ.
-  const mediaRequestParams: ParamRow[] = [
+  const audioRequestParams: ParamRow[] = [
     { name: "model", type: "string", description: t("Public model or route name, required.") },
-    { name: "prompt", type: "string", description: t("What to generate. Required unless lyrics is set.") },
-    { name: "duration", type: "string | number", description: t('Length in seconds, e.g. "30". When omitted, the selected model\'s configured duration default is used. The former seconds key is still accepted for compatibility.') },
-    { name: "lyrics", type: "string", description: t("Words for music models that take them apart from the style prompt.") },
-    { name: "instrumental", type: "boolean", description: t("Ask a music model for a track without vocals.") },
-    { name: "voice", type: "string", description: t("Speaker id for speech models.") },
+    { name: "prompt", type: "string", description: t("Speech text or a description of the sound to generate, required.") },
+    { name: "voice", type: "string", description: t("Speaker name or voice ID for speech and voice-cloning models.") },
+    { name: "speed", type: "number", description: t("Speaking speed from 0.25 to 4.0, when supported.") },
+    { name: "instructions", type: "string", description: t("Optional speaking-style direction for speech models.") },
+    { name: "duration", type: "string | number", description: t('Length in seconds, e.g. "10". When omitted, the selected model\'s configured duration default is used.') },
     { name: "response_format", type: "string", description: t('Output container, e.g. "mp3" or "wav", when the model supports choosing.') },
     { name: "audio", type: "string | string[]", description: t("Reference track for continuation, cover and voice cloning: an http(s) URL or a base64 data URI.") },
     { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and override model defaults.") },
     { name: "async", type: "boolean", description: t("true (default) queues the job and returns immediately; false blocks until the file is ready.") },
-    { name: "seed / n / user", type: "—", description: t("Forwarded when set. Anything else a model supports can be added to the model's default params.") },
+    { name: "seed / n / user", type: "—", description: t("Optional standard controls, forwarded when supported by the selected model.") },
+  ]
+
+  const musicRequestParams: ParamRow[] = [
+    { name: "model", type: "string", description: t("Public model or route name, required.") },
+    { name: "prompt", type: "string", description: t("Style or musical description. Optional when lyrics is provided.") },
+    { name: "lyrics", type: "string", description: t("Lyrics for models that accept words separately from the style prompt.") },
+    { name: "instrumental", type: "boolean", description: t("Ask the model to generate a track without vocals.") },
+    { name: "duration", type: "string | number", description: t('Length in seconds, e.g. "30". When omitted, the selected model\'s configured duration default is used.') },
+    { name: "response_format", type: "string", description: t('Output container, e.g. "mp3" or "wav", when the model supports choosing.') },
+    { name: "audio", type: "string | string[]", description: t("Reference audio for continuation, cover or style conditioning.") },
+    { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and override model defaults.") },
+    { name: "async", type: "boolean", description: t("true (default) queues the job and returns immediately; false blocks until the file is ready.") },
+    { name: "seed / n / user", type: "—", description: t("Optional standard controls, forwarded when supported by the selected model.") },
   ]
 
   const mediaResponseFields: ParamRow[] = [
@@ -200,14 +278,26 @@ export default function DocsPage() {
     { name: "error", type: "object", description: t("Present when status is failed: the upstream's message, error type, HTTP status and provider.") },
   ]
 
-  const speechRequestParams: ParamRow[] = [
-    { name: "model", type: "string", description: t("Public model or route name, required.") },
-    { name: "input", type: "string", description: t("Text to turn into speech, required.") },
-    { name: "voice", type: "string | object", description: t("Speaker name, id, or custom voice object, required.") },
-    { name: "response_format", type: "string", description: t('Output container, e.g. "mp3" or "wav", when the model supports choosing.') },
-    { name: "speed", type: "number", description: t("Speaking speed from 0.25 to 4.0.") },
-    { name: "instructions", type: "string", description: t("Optional direction for speaking style and delivery.") },
-    { name: "params", type: "object", description: t("Provider-specific inputs. They can be used by model cost rules and override model defaults.") },
+  const searchRequestParams: ParamRow[] = [
+    { name: "model", type: "string", description: t("Optional public search route. Defaults to web-search.") },
+    { name: "query", type: "string", description: t("Search query, required.") },
+    { name: "max_results", type: "integer", description: t("Maximum number of results, from 1 to 100. Defaults to 5.") },
+    { name: "mode", type: "string", description: t("Portable search depth: fast, balanced, or deep. Provider-native values are also accepted.") },
+    { name: "topic / time_range", type: "string", description: t("Optional topic and recency filters.") },
+    { name: "start_date / end_date", type: "string", description: t("Optional publication date range.") },
+    { name: "include_domains / exclude_domains", type: "string[]", description: t("Optional domain allow-list and deny-list.") },
+    { name: "language / country", type: "string", description: t("Optional locale preferences when supported by the selected provider.") },
+    { name: "safe_search / include_content", type: "boolean", description: t("Optional safety filter and full-page-content switch.") },
+    { name: "params", type: "object", description: t("Provider-specific inputs and pricing-rule parameters.") },
+  ]
+
+  const fetchRequestParams: ParamRow[] = [
+    { name: "model", type: "string", description: t("Optional public fetch route. Defaults to web-fetch.") },
+    { name: "urls", type: "string[]", description: t("One to twenty http or https URLs, required.") },
+    { name: "format", type: "string", description: t("markdown or text. Defaults to markdown.") },
+    { name: "mode", type: "string", description: t("Portable extraction depth: fast, balanced, or deep.") },
+    { name: "max_characters", type: "integer", description: t("Maximum returned characters per page. Defaults to 20000.") },
+    { name: "params", type: "object", description: t("Provider-specific inputs and pricing-rule parameters.") },
   ]
 
   const anthropicResponseFields: ParamRow[] = [
@@ -219,7 +309,7 @@ export default function DocsPage() {
   return <div className="space-y-6">
     <div>
       <h1 className="text-2xl font-bold tracking-tight">{t("API Docs")}</h1>
-      <p className="text-muted-foreground">{t("Everything the gateway exposes to your applications: authentication, chat, image, video, audio and music generation, and async tasks.")}</p>
+      <p className="text-muted-foreground">{t("Canonical public endpoints for authentication, discovery, chat and media generation.")}</p>
     </div>
 
     <div className="grid gap-8 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -241,20 +331,64 @@ export default function DocsPage() {
         >{label}</a>)}
       </nav>
 
-      <div ref={contentRef} className="min-w-0 max-w-3xl space-y-6">
+      <div ref={contentRef} className="min-w-0 max-w-4xl space-y-6">
         <Section id="auth" title={t("Authentication")} description={t("Every request needs an API key, created on the API Keys page. Send it as a Bearer token; the Anthropic surface also accepts the x-api-key header.")}>
           <CodeBlock label="Base URL" code={baseURL} />
           <CodeBlock label={t("Request header")} code={`Authorization: Bearer sk-...`} />
         </Section>
 
-        <Section id="models" method="GET" path={`${baseURL}/models`} title={t("List models")} description={t("Returns the public models this gateway serves, in OpenAI's list format.")}>
+        <Section id="endpoints" title={t("Supported endpoints")} description={t("These are the canonical public REST endpoints. Compatibility aliases are intentionally omitted; new clients should use only the URLs below.")}>
+          <EndpointTable title={t("Public REST API")} rows={publicEndpoints} />
+        </Section>
+
+        <Section id="capabilities" method="GET" path={`${baseURL}/capabilities`} title={t("Discover capabilities")} description={t("Returns a machine-readable manifest of the stable REST, MCP, CLI and skill surfaces. Agents can use it together with the model list instead of hard-coding model names.")}>
+          <CodeBlock code={`curl ${baseURL}/capabilities \\\n  -H "Authorization: Bearer $API_KEY"`} />
+          <CodeBlock label={t("Response")} code={`{
+  "object": "capability_manifest",
+  "version": "1.0",
+  "name": "grouter",
+  "models": "/api/v1/models",
+  "mcp": {
+    "transport": "streamable-http",
+    "path": "/mcp",
+    "authentication": "bearer"
+  },
+  "features": [{
+    "id": "audios.generate",
+    "model_type": "audio",
+    "endpoint": { "method": "POST", "path": "/audios/generations" },
+    "poll": { "method": "GET", "path": "/audios/generations/{id}" },
+    "mcp_tool": "grouter_generate_audio",
+    "cli_command": "audio",
+    "async": true
+  }]
+}`} />
+        </Section>
+
+        <Section id="mcp" method="POST" path={mcpURL} title={t("Remote MCP")} description={t("Connect an MCP client with a gRouter API key. Tool discovery publishes the current schemas, including routed web and cloud browser tools.")}>
+          <CodeBlock label={t("Connection")} code={`URL: ${mcpURL}\nAuthorization: Bearer $API_KEY\nTransport: Streamable HTTP`} />
+          <CodeBlock label={t("Web tools")} code={`grouter_web_search({ "query": "latest gRouter release", "mode": "deep" })\n\ngrouter_web_fetch({ "urls": ["https://example.com/docs"] })`} />
+          <CodeBlock label={t("Cloud browser tools")} code={`session = grouter_browser_create({ "model": "browser-default" })\n\ngrouter_browser_navigate({ "session_id": session.id, "url": "https://example.com" })\n\npage = grouter_browser_observe({ "session_id": session.id })\n\ngrouter_browser_act({ "session_id": session.id, "action": "click", "ref": "e1", "page_version": page.page_version })\n\ngrouter_browser_screenshot({ "session_id": session.id })\n\ngrouter_browser_close({ "session_id": session.id })`} />
+        </Section>
+
+        <Section id="models" method="GET" path={`${baseURL}/models`} title={t("List models")} description={t("Returns the models available to the current API key. Use model_type and capabilities to choose the correct generation endpoint.")}>
           <CodeBlock code={`curl ${baseURL}/models \\\n  -H "Authorization: Bearer $API_KEY"`} />
           <CodeBlock label={t("Response")} code={`{
   "object": "list",
-  "data": [
-    { "id": "gpt-image-pro", "object": "model", "owned_by": "grouter" },
-    { "id": "claude-fable-5", "object": "model", "owned_by": "grouter" }
-  ]
+  "data": [{
+    "id": "image-pro",
+    "object": "model",
+    "owned_by": "grouter",
+    "display_name": "Image Pro",
+    "model_type": "image",
+    "capabilities": ["images.generate"]
+  }, {
+    "id": "voice-pro",
+    "object": "model",
+    "owned_by": "grouter",
+    "model_type": "audio",
+    "capabilities": ["audios.generate"]
+  }]
 }`} />
         </Section>
 
@@ -329,7 +463,7 @@ data: {"type":"message_stop"}`} />
           <ParamTable title={t("Response fields")} rows={anthropicResponseFields} />
         </Section>
 
-        <Section id="images" method="POST" path={`${baseURL}/images/generations`} title={t("Image generation")} description={t("OpenAI-compatible image generation. The response follows OpenAI's Images API; when storage rehosting is configured, returned URLs point to your own storage.")}>
+        <Section id="images" method="POST" path={`${baseURL}/images/generations`} title={t("Image generation")} description={t("Generate or edit images through one endpoint. Pass image for image-to-image, and async: true when you want a background task.")}>
           <ParamTable title={t("Request parameters")} rows={imageRequestParams} />
           <CodeBlock code={`curl ${baseURL}/images/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "model": "your-image-model",
@@ -340,22 +474,12 @@ data: {"type":"message_stop"}`} />
   "created": 1753420000,
   "data": [{ "url": "https://img.example.com/i/abc.png" }]
 }`} />
-        </Section>
-
-        <Section id="images-edit" method="POST" path={`${baseURL}/images/generations`} title={t("Image edit (image-to-image)")} description={t("Pass source images via the image field to switch the same endpoint into edit mode — the model name stays the same. Each entry is an http(s) URL or a base64 data URI; async: true works here too.")}>
-          <CodeBlock code={`curl ${baseURL}/images/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+          <CodeBlock label={t("Image-to-image request")} code={`curl ${baseURL}/images/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "model": "your-image-model",
     "prompt": "Make it snow",
     "image": ["https://example.com/source.png"]
   }'`} />
-          <CodeBlock label={t("Response")} code={`{
-  "created": 1753420000,
-  "data": [{ "url": "https://img.example.com/i/def.png" }]
-}`} />
-        </Section>
-
-        <Section id="images-async" method="POST" path={`${baseURL}/images/generations`} title={t("Async image generation")} description={t("Add async: true to run generation as a background task — useful for slow models. The request returns a task envelope immediately; poll the task until it completes.")}>
-          <CodeBlock code={`curl ${baseURL}/images/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+          <CodeBlock label={t("Async request")} code={`curl ${baseURL}/images/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "model": "your-image-model",
     "prompt": "A quiet harbor at blue hour",
     "async": true
@@ -367,10 +491,10 @@ data: {"type":"message_stop"}`} />
   "status": "queued",
   "created_at": 1753420000
 }`} />
-        </Section>
-
-        <Section id="images-poll" method="GET" path={`${baseURL}/images/generations/{id}`} title={t("Poll an async task")} description={t("Status moves from queued to in_progress, then completed or failed. On completion the standard Images response is embedded under result; tasks are only visible to the user that created them.")}>
-          <CodeBlock code={`curl ${baseURL}/images/generations/imggen_1a2b3c4d5e6f7a8b9c0d1e2f \\\n  -H "Authorization: Bearer $API_KEY"`} />
+          <EndpointTable title={t("Task endpoints")} rows={[
+            { method: "GET", path: `${baseURL}/images/generations/{id}`, description: t("Get an async image task and its result.") },
+          ]} />
+          <CodeBlock label={t("Poll an async task")} code={`curl ${baseURL}/images/generations/imggen_1a2b3c4d5e6f7a8b9c0d1e2f \\\n  -H "Authorization: Bearer $API_KEY"`} />
           <CodeBlock label={t("Response (completed)")} code={`{
   "id": "imggen_1a2b3c4d5e6f7a8b9c0d1e2f",
   "object": "image.generation",
@@ -383,23 +507,9 @@ data: {"type":"message_stop"}`} />
     "data": [{ "url": "https://img.example.com/i/abc.png" }]
   }
 }`} />
-          <CodeBlock label={t("Response (failed)")} code={`{
-  "id": "imggen_1a2b3c4d5e6f7a8b9c0d1e2f",
-  "object": "image.generation",
-  "status": "failed",
-  "created_at": 1753420000,
-  "completed_at": 1753420042,
-  "error": {
-    "message": "The content could not be processed because it contained material flagged by a content checker.",
-    "type": "content_policy_violation",
-    "code": 422,
-    "provider": "fal"
-  }
-}`} />
-          <p className="text-muted-foreground text-sm">{t("The error object carries the upstream's own message, error type, HTTP status (code) and the provider that produced it. When a route has several providers and all of them fail, every attempt is listed under errors.")}</p>
         </Section>
 
-        <Section id="videos" method="POST" path={`${baseURL}/videos/generations`} title={t("Video generation")} description={t("OpenAI-compatible video endpoint, served by fal, Replicate, Kie and APIMart models. Creation is asynchronous by default — the job comes back immediately and you poll it — because rendering takes minutes. Pass async: false to block until the clip is ready and receive the completed object in one call.")}>
+        <Section id="videos" method="POST" path={`${baseURL}/videos/generations`} title={t("Video generation")} description={t("Generate video from text, keyframes or reference media. Creation is asynchronous by default; set async: false to wait for completion.")}>
           <ParamTable title={t("Request parameters")} rows={videoRequestParams} />
           <CodeBlock code={`curl ${baseURL}/videos/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "model": "your-video-model",
@@ -435,10 +545,13 @@ data: {"type":"message_stop"}`} />
     "reference_video_urls": ["https://example.com/motion-reference.mp4"]
   }'`} />
           <ParamTable title={t("Response fields")} rows={videoResponseFields} />
-        </Section>
-
-        <Section id="videos-poll" method="GET" path={`${baseURL}/videos/generations/{id}`} title={t("Poll a video job")} description={t("Status moves from queued to in_progress, then completed or failed. On completion the clips are listed under data; jobs are only visible to the user that created them. GET /videos/generations lists your recent jobs and DELETE /videos/generations/{id} forgets one.")}>
-          <CodeBlock code={`curl ${baseURL}/videos/generations/video_1a2b3c4d5e6f7a8b9c0d1e2f \\\n  -H "Authorization: Bearer $API_KEY"`} />
+          <EndpointTable title={t("Task endpoints")} rows={[
+            { method: "GET", path: `${baseURL}/videos/generations`, description: t("List recent video tasks.") },
+            { method: "GET", path: `${baseURL}/videos/generations/{id}`, description: t("Get a video task.") },
+            { method: "DELETE", path: `${baseURL}/videos/generations/{id}`, description: t("Delete a video task record.") },
+            { method: "GET", path: `${baseURL}/videos/generations/{id}/content`, description: t("Stream a completed video file.") },
+          ]} />
+          <CodeBlock label={t("Poll a video job")} code={`curl ${baseURL}/videos/generations/video_1a2b3c4d5e6f7a8b9c0d1e2f \\\n  -H "Authorization: Bearer $API_KEY"`} />
           <CodeBlock label={t("Response (completed)")} code={`{
   "id": "video_1a2b3c4d5e6f7a8b9c0d1e2f",
   "object": "video",
@@ -450,28 +563,22 @@ data: {"type":"message_stop"}`} />
   "seconds": "8",
   "data": [{ "url": "https://cdn.example.com/v/abc.mp4" }]
 }`} />
+          <CodeBlock label={t("Download a video")} code={`curl ${baseURL}/videos/generations/video_1a2b3c4d5e6f7a8b9c0d1e2f/content \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -o clip.mp4`} />
         </Section>
 
-        <Section id="videos-content" method="GET" path={`${baseURL}/videos/generations/{id}/content`} title={t("Download a video")} description={t("Streams the finished clip's bytes, which is what OpenAI's SDKs fetch. Range requests are forwarded, so players can seek. The URL under data works just as well when you would rather link straight to the file.")}>
-          <CodeBlock code={`curl ${baseURL}/videos/generations/video_1a2b3c4d5e6f7a8b9c0d1e2f/content \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -o clip.mp4`} />
-        </Section>
-
-        <Section id="speech" method="POST" path={`${baseURL}/audio/speech`} title={t("Speech generation")} description={t("Synchronous text-to-speech compatible with OpenAI clients. The response is the audio file itself, not a generation job.")}>
-          <ParamTable title={t("Request parameters")} rows={speechRequestParams} />
-          <CodeBlock code={`curl ${baseURL}/audio/speech \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
-    "model": "your-tts-model",
-    "input": "Hello from gRouter.",
-    "voice": "alloy",
-    "response_format": "mp3"
-  }' \\\n  --output speech.mp3`} />
-        </Section>
-
-        <Section id="audio" method="POST" path={`${baseURL}/audios/generations`} title={t("Audio generation")} description={t("Speech, sound effects and ambience, served by fal, Replicate, Kie, MiniMax and ElevenLabs models. The endpoint works exactly like the videos one: creation is asynchronous by default, async: false blocks until the file is ready, GET and DELETE on /audios/generations/{id} poll and forget a job, and /content streams the bytes.")}>
-          <ParamTable title={t("Request parameters")} rows={mediaRequestParams} />
+        <Section id="audio" method="POST" path={`${baseURL}/audios/generations`} title={t("Audio generation")} description={t("One endpoint for speech, sound effects, ambience, transformation and voice cloning. Creation is asynchronous by default; set async: false to wait for completion.")}>
+          <ParamTable title={t("Request parameters")} rows={audioRequestParams} />
           <CodeBlock code={`curl ${baseURL}/audios/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "model": "your-audio-model",
     "prompt": "Gentle ocean waves on a quiet beach",
     "duration": "10"
+  }'`} />
+          <CodeBlock label={t("Speech request")} code={`curl ${baseURL}/audios/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "model": "your-tts-model",
+    "prompt": "Hello from gRouter.",
+    "voice": "alloy",
+    "speed": 1,
+    "response_format": "mp3"
   }'`} />
           <CodeBlock label={t("Response (completed)")} code={`{
   "id": "audiogen_1a2b3c4d5e6f7a8b9c0d1e2f",
@@ -485,10 +592,17 @@ data: {"type":"message_stop"}`} />
   "data": [{ "url": "https://cdn.example.com/a/abc.mp3" }]
 }`} />
           <ParamTable title={t("Response fields")} rows={mediaResponseFields} />
+          <EndpointTable title={t("Task endpoints")} rows={[
+            { method: "GET", path: `${baseURL}/audios/generations`, description: t("List recent audio tasks.") },
+            { method: "GET", path: `${baseURL}/audios/generations/{id}`, description: t("Get an audio task.") },
+            { method: "DELETE", path: `${baseURL}/audios/generations/{id}`, description: t("Delete an audio task record.") },
+            { method: "GET", path: `${baseURL}/audios/generations/{id}/content`, description: t("Stream a completed audio file.") },
+          ]} />
         </Section>
 
-        <Section id="music" method="POST" path={`${baseURL}/music`} title={t("Music generation")} description={t("Music models such as Suno on Kie, minimax-music on fal, and MiniMax's and ElevenLabs' own endpoints. Same shape as audio generation, with lyrics and instrumental for models that separate the words from the style prompt. Poll with GET /music/{id} and stream the track from /music/{id}/content.")}>
-          <CodeBlock code={`curl ${baseURL}/music \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+        <Section id="music" method="POST" path={`${baseURL}/music/generations`} title={t("Music generation")} description={t("Generate music from a style prompt, lyrics or reference audio. Creation is asynchronous by default; set async: false to wait for completion.")}>
+          <ParamTable title={t("Request parameters")} rows={musicRequestParams} />
+          <CodeBlock code={`curl ${baseURL}/music/generations \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
     "model": "your-music-model",
     "prompt": "Upbeat lo-fi hip hop with a warm Rhodes piano",
     "lyrics": "[verse]\\nCity lights blur past the window",
@@ -505,6 +619,29 @@ data: {"type":"message_stop"}`} />
   "seconds": "30",
   "data": [{ "url": "https://cdn.example.com/m/abc.mp3" }]
 }`} />
+          <ParamTable title={t("Response fields")} rows={mediaResponseFields} />
+          <EndpointTable title={t("Task endpoints")} rows={[
+            { method: "GET", path: `${baseURL}/music/generations`, description: t("List recent music tasks.") },
+            { method: "GET", path: `${baseURL}/music/generations/{id}`, description: t("Get a music task.") },
+            { method: "DELETE", path: `${baseURL}/music/generations/{id}`, description: t("Delete a music task record.") },
+            { method: "GET", path: `${baseURL}/music/generations/{id}/content`, description: t("Stream a completed music file.") },
+          ]} />
+        </Section>
+
+        <Section id="search" method="POST" path={`${baseURL}/web/search`} title={t("Web search")} description={t("Search through the configured web-search route. Providers at the same priority are weighted; failures continue through the remaining providers and fallback tiers.")}>
+          <ParamTable title={t("Request parameters")} rows={searchRequestParams} />
+          <CodeBlock code={`curl ${baseURL}/web/search \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "query": "latest gRouter release", "mode": "deep", "max_results": 5 }'`} />
+        </Section>
+
+        <Section id="fetch" method="POST" path={`${baseURL}/web/fetch`} title={t("Web fetch")} description={t("Extract clean page content through the configured web-fetch route. Tavily and Exa are supported fetch providers.")}>
+          <ParamTable title={t("Request parameters")} rows={fetchRequestParams} />
+          <CodeBlock code={`curl ${baseURL}/web/fetch \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "urls": ["https://example.com/docs"], "format": "markdown" }'`} />
+        </Section>
+
+        <Section id="browser" method="POST" path={`${baseURL}/browser/sessions`} title={t("Browser automation")} description={t("Run stateful browser automation entirely on configured cloud providers. Session creation is load-balanced, then navigation and actions stay pinned to the selected provider until close or timeout.")}>
+          <CodeBlock label={t("Configure")} code={`Provider: Browserbase\nBase URL: https://api.browserbase.com\nAtomic model type: browser\nProvider model: browser\nPublic route: browser-default\nOptional default param: project_id`} />
+          <CodeBlock code={`SESSION=$(curl -s ${baseURL}/browser/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"browser-default","timeout_seconds":600,"viewport":{"width":1440,"height":900}}')\n\n# Use the returned id with /navigate, /observe, /actions and /screenshots,\n# then DELETE /browser/sessions/{id} to release the cloud browser.`} />
+          <EndpointTable title={t("Browser session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/browser/sessions"))} />
         </Section>
       </div>
     </div>

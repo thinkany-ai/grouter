@@ -123,8 +123,7 @@ var musicKind = &mediaKind{
 	},
 }
 
-// CreateAudio handles POST /v1/audios/generations. The former
-// /v1/audio/generations path remains registered as a compatibility alias.
+// CreateAudio handles the canonical POST /v1/audios/generations endpoint.
 func CreateAudio(c *gin.Context) { createMedia(c, audioKind) }
 
 // ListAudio handles GET /v1/audios/generations, newest first.
@@ -139,19 +138,19 @@ func DeleteAudio(c *gin.Context) { deleteMedia(c, audioKind) }
 // GetAudioContent handles GET /v1/audios/generations/:id/content.
 func GetAudioContent(c *gin.Context) { getMediaContent(c, audioKind) }
 
-// CreateMusic handles POST /v1/music.
+// CreateMusic handles POST /v1/music/generations.
 func CreateMusic(c *gin.Context) { createMedia(c, musicKind) }
 
-// ListMusic handles GET /v1/music, newest first.
+// ListMusic handles GET /v1/music/generations, newest first.
 func ListMusic(c *gin.Context) { listMedia(c, musicKind) }
 
-// GetMusic handles GET /v1/music/:id.
+// GetMusic handles GET /v1/music/generations/:id.
 func GetMusic(c *gin.Context) { getMedia(c, musicKind) }
 
-// DeleteMusic handles DELETE /v1/music/:id.
+// DeleteMusic handles DELETE /v1/music/generations/:id.
 func DeleteMusic(c *gin.Context) { deleteMedia(c, musicKind) }
 
-// GetMusicContent handles GET /v1/music/:id/content.
+// GetMusicContent handles GET /v1/music/generations/:id/content.
 func GetMusicContent(c *gin.Context) { getMediaContent(c, musicKind) }
 
 // createMedia accepts one generation. Every request becomes a task so the
@@ -183,6 +182,10 @@ func createMedia(c *gin.Context, kind *mediaKind) {
 	// is optional there), so either field satisfies the requirement.
 	if req.Prompt == "" && req.Lyrics == "" {
 		mediaError(c, http.StatusBadRequest, "prompt is required")
+		return
+	}
+	if kind == audioKind && req.Speed != nil && (*req.Speed < 0.25 || *req.Speed > 4) {
+		mediaError(c, http.StatusBadRequest, "speed must be between 0.25 and 4.0")
 		return
 	}
 	sources, err := normalizeURLInputs(req.Audio, "audio")
@@ -359,13 +362,6 @@ func streamTaskContent(c *gin.Context, task *model.GenerationTask, label string)
 // the sync and async paths and returns the first successful result together
 // with the provider and atomic model that served it.
 func generateMediaThroughRoute(kind *mediaKind, req *MediaRequest, route *model.ModelRoute, requestID string) (*MediaResult, *model.Provider, *model.ProviderModel, error) {
-	return generateMediaThroughRouteMode(kind, req, route, requestID, true)
-}
-
-// generateMediaThroughRouteMode can preserve inline bytes for endpoints such
-// as /audio/speech, whose response is the audio itself. Task-based generation
-// asks it to store inline files so they remain addressable after the request.
-func generateMediaThroughRouteMode(kind *mediaKind, req *MediaRequest, route *model.ModelRoute, requestID string, storeInline bool) (*MediaResult, *model.Provider, *model.ProviderModel, error) {
 	groups, memberByProvider := buildRouting(route.Members)
 
 	routeErr := &RouteError{}
@@ -387,7 +383,7 @@ func generateMediaThroughRouteMode(kind *mediaKind, req *MediaRequest, route *mo
 				kind.label, req.Model, variant.UpstreamModel, p.ID, p.Name, p.Priority)
 
 			result, served, err := kind.generate(GetProvider(&p), &p, relayReq)
-			if err == nil && served && storeInline && len(result.Inline) > 0 {
+			if err == nil && served && len(result.Inline) > 0 {
 				// This upstream answered with the audio itself. Landing it in
 				// storage here, inside the loop, means a storage failure is
 				// just another failed attempt and routing moves on.

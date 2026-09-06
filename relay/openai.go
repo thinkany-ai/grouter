@@ -99,21 +99,16 @@ func (p *OpenAIProvider) Stream(provider *model.Provider, req *ChatRequest, writ
 	return usage, scanner.Err()
 }
 
-// GenerateAudio calls the OpenAI-compatible synchronous speech endpoint.
-// The generic async audio surface stores these inline bytes as a task result;
-// /audio/speech returns them directly to the caller.
+// GenerateAudio calls the provider's OpenAI-compatible speech endpoint. The
+// public gRouter audio API stores the returned bytes as a generation result.
 func (p *OpenAIProvider) GenerateAudio(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
 	if req.Voice == "" {
 		return nil, fmt.Errorf("voice is required by the upstream speech API")
 	}
-	voice := any(req.Voice)
-	if req.VoicePayload != nil {
-		voice = req.VoicePayload
-	}
 	body := map[string]any{
 		"model": req.Model,
 		"input": req.Prompt,
-		"voice": voice,
+		"voice": req.Voice,
 	}
 	if req.ResponseFormat != "" {
 		body["response_format"] = req.ResponseFormat
@@ -158,12 +153,29 @@ func (p *OpenAIProvider) GenerateAudio(provider *model.Provider, req *MediaReque
 	}
 	contentType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
 	if contentType == "" || contentType == "application/octet-stream" {
-		contentType = speechContentType(req.ResponseFormat)
+		contentType = audioContentType(req.ResponseFormat)
 	}
 	return &MediaResult{
 		Inline: []InlineMedia{{Data: raw, ContentType: contentType}},
 		Count:  1,
 	}, nil
+}
+
+func audioContentType(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "wav":
+		return "audio/wav"
+	case "opus":
+		return "audio/opus"
+	case "aac":
+		return "audio/aac"
+	case "flac":
+		return "audio/flac"
+	case "pcm":
+		return "application/octet-stream"
+	default:
+		return "audio/mpeg"
+	}
 }
 
 // extractStreamUsage parses the "usage" field out of an OpenAI-compatible

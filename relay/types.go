@@ -415,10 +415,6 @@ type MediaRequest struct {
 	// through to providers whose TTS schema exposes the same fields.
 	Speed        *float64 `json:"speed,omitempty"`
 	Instructions string   `json:"instructions,omitempty"`
-	// VoicePayload preserves an OpenAI custom voice object for an
-	// OpenAI-compatible upstream; other adapters use the normalized Voice id.
-	VoicePayload any `json:"-"`
-
 	// ResponseFormat is the container the caller wants back ("mp3", "wav", …).
 	ResponseFormat string `json:"response_format,omitempty"`
 

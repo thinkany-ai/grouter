@@ -50,7 +50,7 @@ func InitDB() {
 	}
 
 	hadBillingMode := DB.Migrator().HasColumn(&ProviderModel{}, "billing_mode")
-	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &Setting{}, &GenerationTask{})
+	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &Setting{}, &GenerationTask{}, &BrowserSession{})
 	if err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}

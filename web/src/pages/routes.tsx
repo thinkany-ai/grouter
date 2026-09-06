@@ -57,12 +57,14 @@ const legacyFixedSellingRule = (route: ModelRoute): SellingRuleRow => {
     add("output", route.image_price_micro_usd, true)
     add("input_tokens", route.input_price_micro_usd_per_m)
     add("output_tokens", route.output_price_micro_usd_per_m)
-  } else {
+  } else if (isMediaType(route.model_type)) {
     const [perOutput, perSecond] = readMediaPrices(route, route.model_type)
     add("output", perOutput, true)
     add("second", perSecond, true)
     add("input_tokens", route.input_price_micro_usd_per_m)
     add("output_tokens", route.output_price_micro_usd_per_m)
+  } else {
+    add("request", 0, true)
   }
   return { name: "", condition_logic: "all", conditions: [], charges }
 }

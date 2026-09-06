@@ -196,6 +196,7 @@ export default function LogsPage() {
             ) : (
               logs.map((entry) => {
                 const isImage = entry.call_type === "image"
+                const isWebTool = entry.call_type === "search" || entry.call_type === "fetch"
                 // Video, audio and music are all billed per generated file plus
                 // per second, and report the same trio of columns.
                 const media =
@@ -219,9 +220,11 @@ export default function LogsPage() {
                 const usageLabel = billingMode === "input_characters" ? t("Input characters") : t("Provider credits")
                 const usageSuffix = billingMode === "input_characters" ? "ch" : "cr"
                 let pricingUsageRows: TipRow[] = []
+                let webResultCount = 0
                 if (entry.pricing_usage) {
                   try {
                     const usage = JSON.parse(entry.pricing_usage) as Record<string, number>
+                    webResultCount = Number(usage.outputs ?? 0)
                     pricingUsageRows = Object.entries(usage).flatMap(([key, value]) => {
                       const spec = PRICING_USAGE_LABELS[key]
                       return spec && Number(value) > 0 ? [{ label: t(spec.label), value: `${Number(value).toLocaleString()}${spec.suffix}` }] : []
@@ -293,7 +296,7 @@ export default function LogsPage() {
                   <TableCell>
                     <div className="flex items-center gap-1.5 font-medium">
                       {entry.model || entry.route_name || "-"}
-                      {(isImage || media) && <Badge variant="secondary">{entry.call_type}</Badge>}
+                      {(isImage || media || isWebTool) && <Badge variant="secondary">{entry.call_type}</Badge>}
                       <DetailTip title={t("Model details")} rows={modelRows} />
                     </div>
                   </TableCell>
@@ -306,8 +309,8 @@ export default function LogsPage() {
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1.5 tabular-nums">
-                      {hasUnitUsage ? `${entry.credits.toLocaleString()} ${usageSuffix} · ${units}` : isImage || media ? units : formatTokens(totalTokens)}
-                      <DetailTip title={hasUnitUsage ? t("Usage breakdown") : t("Token breakdown")} rows={tokenRows} />
+                      {isWebTool ? `${webResultCount.toLocaleString()} ${t("results")}` : hasUnitUsage ? `${entry.credits.toLocaleString()} ${usageSuffix} · ${units}` : isImage || media ? units : formatTokens(totalTokens)}
+                      <DetailTip title={hasUnitUsage || isWebTool ? t("Usage breakdown") : t("Token breakdown")} rows={tokenRows} />
                     </div>
                   </TableCell>
                   <TableCell>

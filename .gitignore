@@ -12,6 +12,7 @@ env.*.toml
 # Build output
 grouter
 grouter.exe
+grouter-cli
 dist/
 tmp/
 coverage/

@@ -24,7 +24,11 @@ COPY --from=web-builder /src/dist ./dist
 RUN CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
     -ldflags="-s -w" \
-    -o /out/grouter .
+    -o /out/grouter . \
+    && CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o /out/grouter-cli ./cmd/grouter-cli
 
 FROM alpine:3.22 AS runtime
 RUN apk add --no-cache ca-certificates tzdata \
@@ -33,6 +37,7 @@ RUN apk add --no-cache ca-certificates tzdata \
 
 WORKDIR /app
 COPY --from=go-builder --chown=grouter:grouter /out/grouter ./grouter
+COPY --from=go-builder --chown=grouter:grouter /out/grouter-cli /usr/local/bin/grouter-cli
 
 USER grouter
 EXPOSE 8080
