@@ -565,20 +565,26 @@ export default function ProvidersPage() {
                   </Combobox.InputGroup>
                   <Combobox.Portal>
                     <Combobox.Positioner sideOffset={4} align="start" className="isolate z-50 outline-none">
-                      <Combobox.Popup className="w-(--anchor-width) min-w-72 origin-(--transform-origin) overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/10 duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95">
+                      <Combobox.Popup
+                        className="origin-(--transform-origin) overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+                        style={{ width: "var(--anchor-width)", maxWidth: "var(--available-width)" }}
+                      >
                         <Combobox.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{t("No providers found")}</Combobox.Empty>
-                        <Combobox.List className="max-h-[min(26rem,var(--available-height))] overflow-y-auto overscroll-contain p-1.5 outline-none">
+                        <Combobox.List
+                          className="overflow-y-auto overscroll-contain p-1 outline-none"
+                          style={{ maxHeight: "min(20rem, var(--available-height))" }}
+                        >
                           {(group: ProviderTypeGroup) => (
-                            <Combobox.Group key={group.value} items={group.items} className="pb-1.5 last:pb-0">
-                              <Combobox.GroupLabel className="sticky top-0 z-10 flex items-center justify-between bg-popover/95 px-2 py-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground backdrop-blur-sm">
+                            <Combobox.Group key={group.value} items={group.items} className="block pb-1 last:pb-0">
+                              <Combobox.GroupLabel className="sticky top-0 z-10 flex h-8 items-center justify-between bg-popover px-2.5 text-xs font-medium text-muted-foreground">
                                 <span>{group.value}</span>
-                                <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] tracking-normal">{group.items.length}</span>
+                                <span className="tabular-nums text-[11px] text-muted-foreground/70">{group.items.length}</span>
                               </Combobox.GroupLabel>
                               <Combobox.Collection>
                                 {(option: ProviderTypeOption) => (
-                                  <Combobox.Item key={option.value} value={option} className="grid cursor-default grid-cols-[1rem_1fr] items-center gap-2 rounded-lg px-2 py-2 text-sm outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground">
-                                    <Combobox.ItemIndicator className="flex size-4 items-center justify-center text-primary"><Check className="size-4" /></Combobox.ItemIndicator>
-                                    <span className="truncate">{option.label}</span>
+                                  <Combobox.Item key={option.value} value={option} className="flex h-9 w-full min-w-0 cursor-default items-center gap-2 rounded-md px-2 text-sm outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground">
+                                    <Combobox.ItemIndicator className="flex size-4 shrink-0 items-center justify-center text-primary"><Check className="size-4" /></Combobox.ItemIndicator>
+                                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
                                   </Combobox.Item>
                                 )}
                               </Combobox.Collection>
