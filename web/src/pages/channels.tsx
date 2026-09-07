@@ -39,6 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Combobox } from "@base-ui/react/combobox"
 import { useToast } from "@/components/ui/toast"
 import { useI18n } from "@/lib/i18n"
 import {
@@ -52,6 +53,8 @@ import {
   AlertTriangle,
   Copy,
   Check,
+  Search,
+  ChevronsUpDown,
 } from "lucide-react"
 
 interface ProviderPreset {
@@ -86,7 +89,24 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
-const TYPE_ORDER = [1, 2, 6, 8, 9, 10, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 5]
+const PROVIDER_TYPE_GROUPS = [
+  { label: "Language models", types: [1, 2, 6, 8, 9, 10] },
+  { label: "Media generation", types: [7, 11, 12, 13, 14] },
+  { label: "Web tools", types: [15, 16, 17] },
+  { label: "Cloud environments", types: [18, 19, 20, 21] },
+  { label: "Custom integrations", types: [5] },
+] as const
+const TYPE_ORDER: number[] = PROVIDER_TYPE_GROUPS.flatMap((group) => [...group.types])
+
+interface ProviderTypeOption {
+  value: string
+  label: string
+}
+
+interface ProviderTypeGroup {
+  value: string
+  items: ProviderTypeOption[]
+}
 
 // Legacy types kept for existing rows but no longer offered in the picker
 const TYPE_LABELS: Record<number, string> = {
@@ -205,6 +225,32 @@ export default function ProvidersPage() {
   const [testError, setTestError] = useState<string | null>(null)
 
   const [copiedName, setCopiedName] = useState<string | null>(null)
+  const providerTypeGroups: ProviderTypeGroup[] = [
+    ...PROVIDER_TYPE_GROUPS.map((group) => ({
+      value: t(group.label),
+      items: group.types.map((type) => ({ value: String(type), label: PROVIDER_PRESETS[type].label })),
+    })),
+    ...(!TYPE_ORDER.includes(form.type) ? [{
+      value: t("Legacy providers"),
+      items: [{ value: String(form.type), label: TYPE_LABELS[form.type] || `Unknown (${form.type})` }],
+    }] : []),
+  ]
+  const selectedProviderType = providerTypeGroups.flatMap((group) => group.items).find((item) => item.value === String(form.type)) ?? null
+
+  const selectProviderType = (type: number) => {
+    const preset = PROVIDER_PRESETS[type]
+    setForm((current) => ({
+      ...current,
+      type,
+      name: type === 5 ? current.name : preset?.name ?? current.name,
+      display_name: type === 5 ? current.display_name : preset?.label ?? current.display_name,
+      api_type: preset?.api_type ?? current.api_type,
+      base_url: preset?.base_url ?? current.base_url,
+      test_model: preset?.test_model ?? current.test_model,
+      test_model_type: preset?.test_model_type ?? current.test_model_type,
+    }))
+  }
+
   const copyName = async (name: string) => {
     try {
       await navigator.clipboard.writeText(name)
@@ -505,40 +551,44 @@ export default function ProvidersPage() {
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label htmlFor="type">{t("Provider Type")}</Label>
-                <Select
-                  value={String(form.type)}
-                  onValueChange={(v) => {
-                    const type = Number(v)
-                    const preset = PROVIDER_PRESETS[type]
-                    setForm((f) => ({
-                      ...f,
-                      type,
-                      name: type === 5 ? f.name : preset?.name ?? f.name,
-                      display_name: type === 5 ? f.display_name : preset?.label ?? f.display_name,
-                      api_type: preset?.api_type ?? f.api_type,
-                      base_url: preset?.base_url ?? f.base_url,
-                      test_model: preset?.test_model ?? f.test_model,
-                      test_model_type: preset?.test_model_type ?? f.test_model_type,
-                    }))
-                  }}
-                  items={Object.entries(TYPE_LABELS).map(([value, label]) => ({ value, label }))}
+                <Combobox.Root
+                  items={providerTypeGroups}
+                  value={selectedProviderType}
+                  onValueChange={(option: ProviderTypeOption | null) => option && selectProviderType(Number(option.value))}
                 >
-                  <SelectTrigger id="type" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {TYPE_ORDER.map((t) => (
-                      <SelectItem key={t} value={String(t)}>
-                        {PROVIDER_PRESETS[t].label}
-                      </SelectItem>
-                    ))}
-                    {!TYPE_ORDER.includes(form.type) && (
-                      <SelectItem value={String(form.type)}>
-                        {TYPE_LABELS[form.type] || `Unknown (${form.type})`}
-                      </SelectItem>
-                    )}
-                  </SelectContent>
-                </Select>
+                  <Combobox.InputGroup className="relative flex h-9 w-full items-center rounded-lg border border-input bg-transparent transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
+                    <Search className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground" />
+                    <Combobox.Input id="type" placeholder={t("Search providers…")} className="h-full w-full bg-transparent pr-10 pl-9 text-sm outline-none placeholder:text-muted-foreground" />
+                    <Combobox.Trigger aria-label={t("Open provider types")} className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-lg text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
+                      <ChevronsUpDown className="size-4" />
+                    </Combobox.Trigger>
+                  </Combobox.InputGroup>
+                  <Combobox.Portal>
+                    <Combobox.Positioner sideOffset={4} align="start" className="isolate z-50 outline-none">
+                      <Combobox.Popup className="w-(--anchor-width) min-w-72 origin-(--transform-origin) overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/10 duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95">
+                        <Combobox.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{t("No providers found")}</Combobox.Empty>
+                        <Combobox.List className="max-h-[min(26rem,var(--available-height))] overflow-y-auto overscroll-contain p-1.5 outline-none">
+                          {(group: ProviderTypeGroup) => (
+                            <Combobox.Group key={group.value} items={group.items} className="pb-1.5 last:pb-0">
+                              <Combobox.GroupLabel className="sticky top-0 z-10 flex items-center justify-between bg-popover/95 px-2 py-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground backdrop-blur-sm">
+                                <span>{group.value}</span>
+                                <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] tracking-normal">{group.items.length}</span>
+                              </Combobox.GroupLabel>
+                              <Combobox.Collection>
+                                {(option: ProviderTypeOption) => (
+                                  <Combobox.Item key={option.value} value={option} className="grid cursor-default grid-cols-[1rem_1fr] items-center gap-2 rounded-lg px-2 py-2 text-sm outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground">
+                                    <Combobox.ItemIndicator className="flex size-4 items-center justify-center text-primary"><Check className="size-4" /></Combobox.ItemIndicator>
+                                    <span className="truncate">{option.label}</span>
+                                  </Combobox.Item>
+                                )}
+                              </Combobox.Collection>
+                            </Combobox.Group>
+                          )}
+                        </Combobox.List>
+                      </Combobox.Popup>
+                    </Combobox.Positioner>
+                  </Combobox.Portal>
+                </Combobox.Root>
               </div>
 
               <div className="grid gap-2">

@@ -526,6 +526,8 @@ const zhCN: Record<string, string> = {
   "Cost rule": "成本规则", "Selling rule": "销售价规则", "Per output": "按输出", "Per second": "按秒",
   "Markup": "加价倍率", "Provider cost": "服务商成本", "provider cost": "服务商成本", "Charged": "实收",
   "Upstream model": "上游模型",
+  "Language models": "语言模型", "Media generation": "媒体生成", "Web tools": "联网工具", "Cloud environments": "云端运行环境", "Custom integrations": "自定义接入",
+  "Legacy providers": "历史服务商", "Search providers…": "搜索服务商…", "Open provider types": "打开服务商类型", "No providers found": "没有匹配的服务商",
   "Sandbox template / image": "沙箱模板 / 镜像", "Creates a 60-second cloud sandbox and releases it immediately. The test may incur a small provider charge.": "创建一个 60 秒云沙箱并立即释放；测试可能产生少量服务商费用。",
   "Cloud sandbox": "云沙箱", "Cloud sandbox tools": "云沙箱工具", "Sandbox session endpoints": "云沙箱会话接口",
   "Create a routed cloud sandbox session.": "创建经路由选择的云沙箱会话。", "Get a caller-owned sandbox session.": "查询调用方自己的云沙箱会话。",
