@@ -141,8 +141,7 @@ export default function DocsPage() {
 
   const publicEndpoints: EndpointRow[] = [
     { method: "GET", path: `${baseURL}/capabilities`, description: t("Discover the stable REST, MCP and CLI capability manifest.") },
-    { method: "GET", path: `${baseURL}/models`, description: t("List models available to the current API key.") },
-    { method: "GET", path: `${baseURL}/runtimes`, description: t("List cloud sandbox and browser routes available to the current API key.") },
+    { method: "GET", path: `${baseURL}/models`, description: t("List every routed service available to the current API key, including tools and stateful sessions.") },
     { method: "POST", path: `${baseURL}/chat/completions`, description: t("Create a chat completion or SSE stream.") },
     { method: "POST", path: `${anthropicBaseURL}/v1/messages`, description: t("Create an Anthropic-native message or event stream.") },
     { method: "POST", path: `${baseURL}/images/generations`, description: t("Generate or edit an image; optionally create an async task.") },
@@ -379,10 +378,10 @@ export default function DocsPage() {
           <CodeBlock label={t("Connection")} code={`URL: ${mcpURL}\nAuthorization: Bearer $API_KEY\nTransport: Streamable HTTP`} />
           <CodeBlock label={t("Web tools")} code={`grouter_web_search({ "query": "latest gRouter release", "mode": "deep" })\n\ngrouter_web_fetch({ "urls": ["https://example.com/docs"] })`} />
           <CodeBlock label={t("Cloud browser tools")} code={`session = grouter_browser_create({ "model": "browser-default" })\n\ngrouter_browser_navigate({ "session_id": session.id, "url": "https://example.com" })\n\npage = grouter_browser_observe({ "session_id": session.id })\n\ngrouter_browser_act({ "session_id": session.id, "action": "click", "ref": "e1", "page_version": page.page_version })\n\ngrouter_browser_screenshot({ "session_id": session.id })\n\ngrouter_browser_close({ "session_id": session.id })`} />
-          <CodeBlock label={t("Cloud sandbox tools")} code={`session = grouter_sandbox_create({ "route": "sandbox-default", "timeout_seconds": 900 })\n\ngrouter_sandbox_write_file({ "session_id": session.id, "path": "app.js", "content": "console.log('ready')" })\n\ngrouter_sandbox_exec({ "session_id": session.id, "command": "node app.js" })\n\ngrouter_sandbox_close({ "session_id": session.id })`} />
+          <CodeBlock label={t("Cloud sandbox tools")} code={`session = grouter_sandbox_create({ "model": "sandbox-default", "timeout_seconds": 900 })\n\ngrouter_sandbox_write_file({ "session_id": session.id, "path": "app.js", "content": "console.log('ready')" })\n\ngrouter_sandbox_exec({ "session_id": session.id, "command": "node app.js" })\n\ngrouter_sandbox_close({ "session_id": session.id })`} />
         </Section>
 
-        <Section id="models" method="GET" path={`${baseURL}/models`} title={t("List models")} description={t("Returns the models available to the current API key. Use model_type and capabilities to choose the correct generation endpoint.")}>
+        <Section id="models" method="GET" path={`${baseURL}/models`} title={t("List models")} description={t("Returns the unified service catalog. Use model_type and capabilities to choose the matching endpoint or MCP tool.")}>
           <CodeBlock code={`curl ${baseURL}/models \\\n  -H "Authorization: Bearer $API_KEY"`} />
           <CodeBlock label={t("Response")} code={`{
   "object": "list",
@@ -650,13 +649,13 @@ data: {"type":"message_stop"}`} />
         </Section>
 
         <Section id="sandbox" method="POST" path={`${baseURL}/sandbox/sessions`} title={t("Cloud sandbox")} description={t("Run code and manipulate files entirely in configured cloud sandboxes. E2B is called directly; Cloudflare uses its deployed Sandbox Bridge; BoxLite must be a remote REST server.")}>
-          <CodeBlock label={t("Configure")} code={`1. Add an E2B, Cloudflare Sandbox, or BoxLite Server provider.\n2. Open Runtimes → Sandboxes and add a profile with template/image and provider cost.\n3. Add sandbox-default and attach one or more profiles.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
-          <CodeBlock code={`SESSION=$(curl -s ${baseURL}/sandbox/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"route":"sandbox-default","timeout_seconds":900}')\n\n# Use the returned id with /exec, /files, /processes and /ports,\n# then DELETE /sandbox/sessions/{id} to release it.`} />
+          <CodeBlock label={t("Configure")} code={`1. Add an E2B, Cloudflare Sandbox, or BoxLite Server provider.\n2. Open Models and add a sandbox model with an optional template/image and provider cost.\n3. Open Routes, add sandbox-default, and attach one or more sandbox models.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
+          <CodeBlock code={`SESSION=$(curl -s ${baseURL}/sandbox/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"sandbox-default","timeout_seconds":900}')\n\n# Use the returned id with /exec, /files, /processes and /ports,\n# then DELETE /sandbox/sessions/{id} to release it.`} />
           <EndpointTable title={t("Sandbox session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/sandbox/sessions"))} />
         </Section>
 
         <Section id="browser" method="POST" path={`${baseURL}/browser/sessions`} title={t("Browser automation")} description={t("Run stateful browser automation entirely on configured cloud providers. Session creation is load-balanced, then navigation and actions stay pinned to the selected provider until close or timeout.")}>
-          <CodeBlock label={t("Configure")} code={`1. Add a Browserbase provider with https://api.browserbase.com.\n2. Open Runtimes → Browsers and add a Browserbase profile.\n3. Add browser-default and attach one or more profiles.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
+          <CodeBlock label={t("Configure")} code={`1. Add a Browserbase provider with https://api.browserbase.com.\n2. Open Models and add a browser model; its optional upstream model can hold the project ID.\n3. Open Routes, add browser-default, and attach one or more browser models.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
           <CodeBlock code={`SESSION=$(curl -s ${baseURL}/browser/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"browser-default","timeout_seconds":600,"viewport":{"width":1440,"height":900}}')\n\n# Use the returned id with /navigate, /observe, /actions and /screenshots,\n# then DELETE /browser/sessions/{id} to release the cloud browser.`} />
           <EndpointTable title={t("Browser session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/browser/sessions"))} />
         </Section>

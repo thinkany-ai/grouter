@@ -257,7 +257,7 @@ export default function RoutesPage() {
               <SelectContent>{candidates(form.model_type).map(c => <SelectItem key={c.id} value={String(c.id)}>
                 <div className="min-w-0">
                   <div>{c.name}</div>
-                  <div className="font-mono text-xs text-muted-foreground">{c.provider?.name ?? "?"}/{c.upstream_model}</div>
+                  <div className="font-mono text-xs text-muted-foreground">{c.provider?.name ?? "?"}{c.upstream_model ? `/${c.upstream_model}` : ""}</div>
                 </div>
               </SelectItem>)}</SelectContent>
             </Select></div>

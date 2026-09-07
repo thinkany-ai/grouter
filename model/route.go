@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -138,7 +139,26 @@ func GetEnabledRoute(publicModel string) (*ModelRoute, error) {
 
 // SaveModelRoute persists the route and replaces its member list atomically
 func SaveModelRoute(r *ModelRoute, members []ModelRouteMember) error {
+	if r.ModelType == "" {
+		r.ModelType = ModelTypeChat
+	}
+	if !IsValidModelType(r.ModelType) {
+		return fmt.Errorf("invalid model type %q", r.ModelType)
+	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		for _, member := range members {
+			var atomic ProviderModel
+			if err := tx.Select("id", "model_type").First(&atomic, member.ProviderModelID).Error; err != nil {
+				return fmt.Errorf("load route model %d: %w", member.ProviderModelID, err)
+			}
+			atomicType := atomic.ModelType
+			if atomicType == "" {
+				atomicType = ModelTypeChat
+			}
+			if atomicType != r.ModelType {
+				return fmt.Errorf("model %d has type %s, route requires %s", atomic.ID, atomicType, r.ModelType)
+			}
+		}
 		if err := tx.Save(r).Error; err != nil {
 			return err
 		}

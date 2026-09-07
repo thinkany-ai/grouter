@@ -17,31 +17,31 @@ const (
 // SandboxSession pins a caller-visible session to a concrete provider. The
 // provider access secret is encrypted at rest and is never serialized.
 type SandboxSession struct {
-	ID                 string     `json:"id" gorm:"primaryKey;size:64"`
-	UserID             int        `json:"-" gorm:"index;not null"`
-	ApiKeyID           int        `json:"-" gorm:"index;not null"`
-	ApiKeyName         string     `json:"-" gorm:"size:128"`
-	RouteName          string     `json:"route" gorm:"size:255;not null"`
-	RuntimeProfileID   int        `json:"-" gorm:"index;not null"`
-	RuntimeProfileName string     `json:"profile" gorm:"size:255"`
-	ProviderID         int        `json:"-" gorm:"index;not null"`
-	ProviderName       string     `json:"provider" gorm:"size:128"`
-	RuntimeRef         string     `json:"runtime_ref,omitempty" gorm:"size:512"`
-	Workspace          string     `json:"workspace" gorm:"size:512;not null"`
-	UpstreamSessionID  string     `json:"-" gorm:"size:255;index;not null"`
-	UpstreamSecret     string     `json:"-" gorm:"type:text"`
-	Status             string     `json:"status" gorm:"size:16;index;not null"`
-	ExpiresAt          time.Time  `json:"expires_at" gorm:"index;not null"`
-	CostPerRequest     int64      `json:"-" gorm:"not null;default:0"`
-	CostPerSecond      int64      `json:"-" gorm:"not null;default:0"`
-	PricePerRequest    int64      `json:"-" gorm:"not null;default:0"`
-	PricePerSecond     int64      `json:"-" gorm:"not null;default:0"`
-	MarkupBPS          int        `json:"-" gorm:"not null;default:10000"`
-	UseMarkup          bool       `json:"-" gorm:"not null;default:false"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
-	ClosedAt           *time.Time `json:"closed_at,omitempty"`
-	BilledAt           *time.Time `json:"-"`
+	ID                string     `json:"id" gorm:"primaryKey;size:64"`
+	UserID            int        `json:"-" gorm:"index;not null"`
+	ApiKeyID          int        `json:"-" gorm:"index;not null"`
+	ApiKeyName        string     `json:"-" gorm:"size:128"`
+	RouteName         string     `json:"model" gorm:"size:255;not null"`
+	ProviderModelID   int        `json:"-" gorm:"index"`
+	ProviderModelName string     `json:"provider_model" gorm:"size:255"`
+	ProviderID        int        `json:"-" gorm:"index;not null"`
+	ProviderName      string     `json:"provider" gorm:"size:128"`
+	UpstreamModel     string     `json:"upstream_model,omitempty" gorm:"size:512"`
+	Workspace         string     `json:"workspace" gorm:"size:512;not null"`
+	UpstreamSessionID string     `json:"-" gorm:"size:255;index;not null"`
+	UpstreamSecret    string     `json:"-" gorm:"type:text"`
+	Status            string     `json:"status" gorm:"size:16;index;not null"`
+	ExpiresAt         time.Time  `json:"expires_at" gorm:"index;not null"`
+	CostPerRequest    int64      `json:"-" gorm:"not null;default:0"`
+	CostPerSecond     int64      `json:"-" gorm:"not null;default:0"`
+	PricePerRequest   int64      `json:"-" gorm:"not null;default:0"`
+	PricePerSecond    int64      `json:"-" gorm:"not null;default:0"`
+	MarkupBPS         int        `json:"-" gorm:"not null;default:10000"`
+	UseMarkup         bool       `json:"-" gorm:"not null;default:false"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	ClosedAt          *time.Time `json:"closed_at,omitempty"`
+	BilledAt          *time.Time `json:"-"`
 
 	plainSecret string `gorm:"-" json:"-"`
 }

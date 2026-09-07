@@ -20,8 +20,8 @@ type TestProviderRequest struct {
 	ProviderID               int      `json:"provider_id"` // use stored key when Key is empty
 	BaseURL                  string   `json:"base_url"`
 	Models                   []string `json:"models"`
-	ModelType                string   `json:"model_type"`   // "chat" (default), "image", "video", "audio", "music", "search", "fetch" or "browser"
-	RuntimeType              string   `json:"runtime_type"` // "sandbox" for cloud runtime connectivity tests
+	ModelType                string   `json:"model_type"`   // includes search, fetch, sandbox, and browser services
+	RuntimeType              string   `json:"runtime_type"` // deprecated sandbox-provider test alias
 	RuntimeRef               string   `json:"runtime_ref"`
 	OpenRouterOrder          []string `json:"openrouter_order"`
 	OpenRouterOnly           []string `json:"openrouter_only"`
@@ -65,10 +65,17 @@ func TestProvider(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for this remote runtime provider"})
 		return
 	}
-	if req.RuntimeType != "" {
-		if req.RuntimeType != model.RuntimeTypeSandbox {
+	if req.RuntimeType != "" && req.ModelType == "" {
+		req.ModelType = req.RuntimeType
+	}
+	if req.ModelType == model.ModelTypeSandbox {
+		if req.RuntimeType != "" && req.RuntimeType != model.ModelTypeSandbox {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid runtime_type: " + req.RuntimeType})
 			return
+		}
+		runtimeRef := strings.TrimSpace(req.RuntimeRef)
+		if runtimeRef == "" && len(req.Models) > 0 {
+			runtimeRef = model.ExtractModelID(req.Models[0])
 		}
 		p := &model.Provider{Type: req.Type, APIType: req.APIType, Key: req.Key, BaseURL: req.BaseURL}
 		adapter, ok := relay.GetSandboxProvider(p)
@@ -78,8 +85,8 @@ func TestProvider(c *gin.Context) {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
 		defer cancel()
-		sandbox, err := adapter.Create(ctx, p, &relay.SandboxCreateSpec{RuntimeRef: req.RuntimeRef, TimeoutSeconds: 60})
-		result := ModelTestResult{Model: req.RuntimeRef, Success: err == nil}
+		sandbox, err := adapter.Create(ctx, p, &relay.SandboxCreateSpec{RuntimeRef: runtimeRef, TimeoutSeconds: 60})
+		result := ModelTestResult{Model: runtimeRef, Success: err == nil}
 		if err != nil {
 			result.Error = err.Error()
 		} else if closeErr := adapter.Close(ctx, p, sandbox.ID, sandbox.Secret); closeErr != nil {
@@ -174,6 +181,23 @@ func TestProvider(c *gin.Context) {
 // serves the model, and returns a warning for anything odd but non-fatal.
 // Image tests trigger a real 1-image generation, which may incur upstream cost.
 func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType string) (string, error) {
+	if modelType == model.ModelTypeSandbox {
+		adapter, ok := relay.GetSandboxProvider(p)
+		if !ok {
+			return "", fmt.Errorf("provider type %s does not support cloud sandboxes", model.ProviderTypeName(p.Type))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		sandbox, err := adapter.Create(ctx, p, &relay.SandboxCreateSpec{RuntimeRef: modelID, TimeoutSeconds: 60})
+		if err != nil {
+			return "", err
+		}
+		if err := adapter.Close(ctx, p, sandbox.ID, sandbox.Secret); err != nil {
+			return "", fmt.Errorf("sandbox created but could not be released: %w", err)
+		}
+		return "", nil
+	}
+
 	if modelType == model.ModelTypeBrowser {
 		browser, ok := provider.(relay.CloudBrowserProvider)
 		if !ok {

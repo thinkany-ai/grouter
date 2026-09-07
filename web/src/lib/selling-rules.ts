@@ -36,6 +36,8 @@ export const SELLING_CONDITION_PATHS: Record<string, string[]> = {
   music: ["audio", "lyrics", "instrumental", "duration", "params.variant"],
   search: ["mode", "topic", "time_range", "start_date", "end_date", "include_domains", "exclude_domains", "language", "country", "safe_search", "include_content", "max_results", "params.variant"],
   fetch: ["mode", "format", "max_characters", "urls", "url_count", "params.variant"],
+  sandbox: ["operation", "timeout_seconds", "params.template", "params.image", "params.region", "params.variant"],
+  browser: ["operation", "timeout_seconds", "region", "viewport_width", "viewport_height", "proxies", "params.project_id", "params.variant"],
 }
 
 const RATE_FIELDS: Partial<Record<ChargeUnit, string>> = {

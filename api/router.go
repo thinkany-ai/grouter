@@ -45,15 +45,6 @@ func SetupRouter() *gin.Engine {
 		admin.POST("/routes", CreateRoute)
 		admin.PUT("/routes/:id", UpdateRoute)
 		admin.DELETE("/routes/:id", DeleteRoute)
-		admin.GET("/runtime-profiles", ListRuntimeProfiles)
-		admin.POST("/runtime-profiles", CreateRuntimeProfile)
-		admin.PUT("/runtime-profiles/:id", UpdateRuntimeProfile)
-		admin.DELETE("/runtime-profiles/:id", DeleteRuntimeProfile)
-		admin.GET("/runtime-routes", ListRuntimeRoutes)
-		admin.GET("/runtime-routes/:id", GetRuntimeRoute)
-		admin.POST("/runtime-routes", CreateRuntimeRoute)
-		admin.PUT("/runtime-routes/:id", UpdateRuntimeRoute)
-		admin.DELETE("/runtime-routes/:id", DeleteRuntimeRoute)
 		admin.GET("/redemption-codes", ListRedemptionCodes)
 		admin.POST("/redemption-codes", CreateRedemptionCode)
 		admin.GET("/settings/storage", GetStorageSettings)
@@ -125,7 +116,6 @@ func SetupRouter() *gin.Engine {
 		v1.POST("/browser/sessions/:id/screenshots", relay.ScreenshotBrowser)
 		v1.DELETE("/browser/sessions/:id", relay.CloseBrowser)
 		v1.GET("/models", relay.ListModels)
-		v1.GET("/runtimes", relay.ListRuntimes)
 		v1.GET("/capabilities", relay.ListCapabilities)
 		// Anthropic SDKs append "/v1/messages" to their base URL, so a caller
 		// who points one at the OpenAI base (…/api/v1) lands here; serve it

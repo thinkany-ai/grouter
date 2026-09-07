@@ -15,6 +15,7 @@ export const MODEL_TYPE_OPTIONS = [
   { value: "music", label: "Music generation" },
   { value: "search", label: "Web search" },
   { value: "fetch", label: "Web fetch" },
+  { value: "sandbox", label: "Cloud sandbox" },
   { value: "browser", label: "Browser automation" },
 ]
 

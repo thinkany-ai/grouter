@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/grouter/grouter/model"
-	"gorm.io/gorm"
 )
 
 const DefaultBrowserModel = "browser-default"
@@ -84,90 +82,75 @@ func CreateBrowserSession(c *gin.Context) {
 		rejectModelAccess(c, req.Model)
 		return
 	}
-	runtimeRoute, runtimeErr := model.ResolveRuntimeRoute(model.RuntimeTypeBrowser, req.Model)
-	if runtimeErr == nil {
-		if len(runtimeRoute.Members) == 0 {
-			browserError(c, http.StatusNotFound, fmt.Errorf("no available cloud browser provider for route: %s", req.Model), "invalid_request_error")
-			return
-		}
-		createBrowserSessionFromRuntime(c, &req, runtimeRoute, start)
-		return
-	}
-	if !errors.Is(runtimeErr, gorm.ErrRecordNotFound) {
-		browserError(c, http.StatusInternalServerError, runtimeErr, "server_error")
-		return
-	}
 	route, err := resolveRoute(req.Model)
 	if err != nil || routeType(route) != model.ModelTypeBrowser || len(route.Members) == 0 {
 		browserError(c, http.StatusNotFound, fmt.Errorf("no available cloud browser provider for model: %s", req.Model), "invalid_request_error")
 		return
 	}
 
-	requestID := ensureRequestID(c)
 	routeErr := &RouteError{}
-	groups, memberByProvider := buildRouting(route.Members)
-	for _, group := range groups {
-		for _, providerConfig := range weightedShuffle(group) {
-			member := memberByProvider[providerConfig.ID]
-			atomic := member.ProviderModel
-			provider, ok := GetProvider(&providerConfig).(CloudBrowserProvider)
-			if !ok {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: providerConfig.Name, Type: "unsupported_provider", Message: "provider does not support cloud browser sessions"})
-				continue
-			}
+	for _, member := range orderedModelMembers(route.Members) {
+		atomic := member.ProviderModel
+		providerConfig := atomic.Provider
+		provider, ok := GetProvider(&providerConfig).(CloudBrowserProvider)
+		if !ok {
+			routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: providerConfig.Name, Type: "unsupported_provider", Message: "provider does not support cloud browser sessions"})
+			continue
+		}
 
-			providerReq, pricing, selling, variant, prepareErr := prepareBrowserCreate(&req, &atomic, route)
-			if prepareErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, browserAttemptError(providerConfig.Name, "request_variant_error", prepareErr))
-				continue
-			}
-			log.Printf("relay: browser model=%s provider=%d(%s) priority=%d", req.Model, providerConfig.ID, providerConfig.Name, providerConfig.Priority)
-			upstream, createErr := provider.CreateBrowserSession(c.Request.Context(), &providerConfig, providerReq)
-			if createErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, browserAttemptError(providerConfig.Name, "upstream_error", createErr))
-				continue
-			}
-			runtime, connectErr := connectCloudBrowser(upstream.ConnectURL)
-			if connectErr != nil {
-				releaseCloudBrowserInBackground(provider, &providerConfig, upstream.ID, upstream.ProjectID)
-				routeErr.Attempts = append(routeErr.Attempts, browserAttemptError(providerConfig.Name, "connection_error", connectErr))
-				continue
-			}
+		providerReq, pricing, selling, variant, prepareErr := prepareBrowserCreate(&req, &atomic, route)
+		if prepareErr != nil {
+			routeErr.Attempts = append(routeErr.Attempts, browserAttemptError(providerConfig.Name, "request_variant_error", prepareErr))
+			continue
+		}
+		log.Printf("relay: browser model=%s provider=%d(%s) priority=%d", req.Model, providerConfig.ID, providerConfig.Name, member.Priority)
+		upstream, createErr := provider.CreateBrowserSession(c.Request.Context(), &providerConfig, providerReq)
+		if createErr != nil {
+			routeErr.Attempts = append(routeErr.Attempts, browserAttemptError(providerConfig.Name, "upstream_error", createErr))
+			continue
+		}
+		runtime, connectErr := connectCloudBrowser(upstream.ConnectURL)
+		if connectErr != nil {
+			releaseCloudBrowserInBackground(provider, &providerConfig, upstream.ID, upstream.ProjectID)
+			routeErr.Attempts = append(routeErr.Attempts, browserAttemptError(providerConfig.Name, "connection_error", connectErr))
+			continue
+		}
 
-			id, idErr := model.NewGenerationTaskID("brs")
-			if idErr != nil {
-				runtime.cancel()
-				releaseCloudBrowserInBackground(provider, &providerConfig, upstream.ID, upstream.ProjectID)
-				browserError(c, http.StatusInternalServerError, idErr, "server_error")
-				return
-			}
-			expiresAt := upstream.ExpiresAt
-			if expiresAt.IsZero() {
-				expiresAt = time.Now().Add(time.Duration(*req.TimeoutSeconds) * time.Second)
-			}
-			apiKeyID, _ := c.Get("token_id")
-			apiKeyName, _ := c.Get("token_name")
-			session := &model.BrowserSession{
-				ID: id, UserID: c.GetInt("user_id"), ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
-				Model: req.Model, RouteName: realRouteName(route), ProviderModelID: atomic.ID,
-				ProviderID: providerConfig.ID, ProviderName: providerConfig.Name,
-				UpstreamSessionID: upstream.ID, Status: model.BrowserSessionActive, ExpiresAt: expiresAt,
-			}
-			if err := model.CreateBrowserSession(session); err != nil {
-				runtime.cancel()
-				releaseCloudBrowserInBackground(provider, &providerConfig, upstream.ID, upstream.ProjectID)
-				browserError(c, http.StatusInternalServerError, fmt.Errorf("save browser session: %w", err), "server_error")
-				return
-			}
-			rememberCloudBrowserRuntime(id, runtime, expiresAt)
-			logBrowserCall(model.ModelTypeBrowser, req.Model, variant.UpstreamModel, &providerConfig, &atomic, route,
-				pricing, selling, model.PricingUsage{Requests: 1}, c, requestID, start)
-			c.JSON(http.StatusCreated, gin.H{
-				"id": id, "object": "browser.session", "model": req.Model, "status": session.Status,
-				"provider": session.ProviderName, "page_version": 0, "expires_at": expiresAt,
-			})
+		id, idErr := model.NewGenerationTaskID("brs")
+		if idErr != nil {
+			runtime.cancel()
+			releaseCloudBrowserInBackground(provider, &providerConfig, upstream.ID, upstream.ProjectID)
+			browserError(c, http.StatusInternalServerError, idErr, "server_error")
 			return
 		}
+		expiresAt := upstream.ExpiresAt
+		if expiresAt.IsZero() {
+			expiresAt = time.Now().Add(time.Duration(*req.TimeoutSeconds) * time.Second)
+		}
+		apiKeyID, _ := c.Get("token_id")
+		apiKeyName, _ := c.Get("token_name")
+		session := &model.BrowserSession{
+			ID: id, UserID: c.GetInt("user_id"), ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
+			Model: req.Model, RouteName: realRouteName(route), ProviderModelID: atomic.ID,
+			ProviderID: providerConfig.ID, ProviderName: providerConfig.Name,
+			UpstreamModel:     variant.UpstreamModel,
+			UpstreamSessionID: upstream.ID, Status: model.BrowserSessionActive, ExpiresAt: expiresAt,
+			MarkupBPS: route.MarkupBPS, UseMarkup: selling == nil,
+		}
+		session.CostPerRequest, session.CostPerSecond = runtimePriceSnapshot(pricing)
+		session.PricePerRequest, session.PricePerSecond = runtimePriceSnapshot(selling)
+		if err := model.CreateBrowserSession(session); err != nil {
+			runtime.cancel()
+			releaseCloudBrowserInBackground(provider, &providerConfig, upstream.ID, upstream.ProjectID)
+			browserError(c, http.StatusInternalServerError, fmt.Errorf("save browser session: %w", err), "server_error")
+			return
+		}
+		rememberCloudBrowserRuntime(id, runtime, expiresAt)
+		c.JSON(http.StatusCreated, gin.H{
+			"id": id, "object": "browser.session", "model": req.Model, "status": session.Status,
+			"provider": session.ProviderName, "page_version": 0, "expires_at": expiresAt,
+		})
+		return
 	}
 
 	logBrowserFailure(req.Model, routeErr.Error(), c, start)
@@ -390,16 +373,9 @@ func CloseBrowser(c *gin.Context) {
 		return
 	}
 	forgetCloudBrowserRuntime(session.ID)
-	if session.RuntimeProfileID > 0 {
-		if err := finalizeBrowserRuntimeBilling(session, model.BrowserSessionClosed); err != nil {
-			browserError(c, http.StatusInternalServerError, err, "server_error")
-			return
-		}
-	} else {
-		if err := model.CloseBrowserSession(session.ID, session.UserID, model.BrowserSessionClosed); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			browserError(c, http.StatusInternalServerError, err, "server_error")
-			return
-		}
+	if err := finalizeBrowserSessionBilling(session, model.BrowserSessionClosed); err != nil {
+		browserError(c, http.StatusInternalServerError, err, "server_error")
+		return
 	}
 	logBrowserOperation(session, "close", c, start)
 	c.JSON(http.StatusOK, gin.H{"id": session.ID, "object": "browser.session", "status": model.BrowserSessionClosed})
@@ -449,6 +425,14 @@ func prepareBrowserCreate(req *BrowserCreateRequest, atomic *model.ProviderModel
 		return nil, nil, nil, nil, err
 	}
 	params = mergeRequestParams(variant.ConfiguredParams, req.Params)
+	if projectID := strings.TrimSpace(variant.UpstreamModel); projectID != "" && projectID != "browser" {
+		if params == nil {
+			params = map[string]any{}
+		}
+		if _, exists := params["project_id"]; !exists {
+			params["project_id"] = projectID
+		}
+	}
 	context = browserCreatePricingContext(req, params)
 	selling, err := resolveRoutePricing(route, context)
 	if err != nil {

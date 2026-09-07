@@ -19,11 +19,7 @@ const Version = "1.0.0"
 var schemaCache mcp.SchemaCache
 
 type ListModelsInput struct {
-	Type string `json:"type,omitempty" jsonschema:"Optional model type: chat, image, video, audio, music, search, fetch, or browser."`
-}
-
-type ListRuntimesInput struct {
-	Type string `json:"type,omitempty" jsonschema:"Optional runtime type: sandbox or browser."`
+	Type string `json:"type,omitempty" jsonschema:"Optional service type: chat, image, video, audio, music, search, fetch, sandbox, or browser."`
 }
 
 type WebSearchInput struct {
@@ -108,7 +104,7 @@ type BrowserScreenshotInput struct {
 }
 
 type SandboxCreateInput struct {
-	Route          string         `json:"route,omitempty" jsonschema:"Optional public sandbox route. Defaults to sandbox-default."`
+	Model          string         `json:"model,omitempty" jsonschema:"Optional public sandbox model or route. Defaults to sandbox-default."`
 	TimeoutSeconds *int           `json:"timeout_seconds,omitempty" jsonschema:"Cloud sandbox lifetime from 60 to 21600 seconds. Defaults to 900."`
 	Params         map[string]any `json:"params,omitempty" jsonschema:"Provider-specific sandbox creation parameters."`
 }
@@ -233,7 +229,7 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 		Version:     Version,
 		Description: "Route models, web tools, cloud sandboxes, and cloud browser automation through gRouter.",
 	}, &mcp.ServerOptions{
-		Instructions: "Use grouter_list_models for inference models and grouter_list_runtimes for cloud sandbox/browser routes. Web search, fetch, cloud sandbox, and cloud browser creation have conventional default routes. Use sandbox tools for code execution and files, and browser tools for webpage interaction. Always close sandbox and browser sessions when work is complete. Generation tools default to asynchronous execution; poll their task with grouter_get_generation until completed or failed.",
+		Instructions: "Use grouter_list_models for every routed service, including search, fetch, sandbox, and browser types. These tools have conventional default routes. Use sandbox tools for code execution and files, and browser tools for webpage interaction. Always close sandbox and browser sessions when work is complete. Generation tools default to asynchronous execution; poll their task with grouter_get_generation until completed or failed.",
 		SchemaCache:  &schemaCache,
 	})
 
@@ -256,18 +252,6 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 			return nil, nil, err
 		}
 		return nil, filterModels(result, input.Type), nil
-	})
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "grouter_list_runtimes", Title: "List gRouter runtimes",
-		Description: "List public cloud sandbox and browser routes without treating them as models.",
-		Annotations: readOnly,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ListRuntimesInput) (*mcp.CallToolResult, any, error) {
-		result, err := api.DoJSON(ctx, http.MethodGet, "/runtimes", nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, filterRuntimes(result, input.Type), nil
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -352,7 +336,7 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 		Annotations: sandboxMutate,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SandboxCreateInput) (*mcp.CallToolResult, any, error) {
 		payload := map[string]any{}
-		putIfNotEmpty(payload, "route", input.Route)
+		putIfNotEmpty(payload, "model", input.Model)
 		putIfNotNil(payload, "timeout_seconds", input.TimeoutSeconds)
 		putIfNotEmpty(payload, "params", input.Params)
 		result, err := api.DoJSON(ctx, http.MethodPost, "/sandbox/sessions", payload)
@@ -713,34 +697,6 @@ func filterModels(result any, modelType string) any {
 		model, ok := item.(map[string]any)
 		if ok && model["model_type"] == modelType {
 			filtered = append(filtered, model)
-		}
-	}
-	copy := make(map[string]any, len(envelope))
-	for key, value := range envelope {
-		copy[key] = value
-	}
-	copy["data"] = filtered
-	return copy
-}
-
-func filterRuntimes(result any, runtimeType string) any {
-	runtimeType = strings.TrimSpace(strings.ToLower(runtimeType))
-	if runtimeType == "" {
-		return result
-	}
-	envelope, ok := result.(map[string]any)
-	if !ok {
-		return result
-	}
-	data, ok := envelope["data"].([]any)
-	if !ok {
-		return result
-	}
-	filtered := make([]any, 0, len(data))
-	for _, item := range data {
-		entry, ok := item.(map[string]any)
-		if ok && entry["runtime_type"] == runtimeType {
-			filtered = append(filtered, item)
 		}
 	}
 	copy := make(map[string]any, len(envelope))

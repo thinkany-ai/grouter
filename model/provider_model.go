@@ -22,6 +22,7 @@ const (
 	ModelTypeMusic   = "music"
 	ModelTypeSearch  = "search"
 	ModelTypeFetch   = "fetch"
+	ModelTypeSandbox = "sandbox"
 	ModelTypeBrowser = "browser"
 )
 
@@ -37,7 +38,7 @@ const (
 
 func IsValidModelType(t string) bool {
 	switch t {
-	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic, ModelTypeSearch, ModelTypeFetch, ModelTypeBrowser:
+	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic, ModelTypeSearch, ModelTypeFetch, ModelTypeSandbox, ModelTypeBrowser:
 		return true
 	}
 	return false

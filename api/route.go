@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -61,6 +62,28 @@ func (r *RouteRequest) buildMembers() []model.ModelRouteMember {
 	return members
 }
 
+func (r *RouteRequest) validateMembers(modelType string) error {
+	seen := make(map[int]bool, len(r.Members))
+	for _, member := range r.Members {
+		if seen[member.ProviderModelID] {
+			return fmt.Errorf("model %d appears more than once", member.ProviderModelID)
+		}
+		seen[member.ProviderModelID] = true
+		atomic, err := model.GetProviderModelByID(member.ProviderModelID)
+		if err != nil {
+			return fmt.Errorf("model %d not found", member.ProviderModelID)
+		}
+		atomicType := atomic.ModelType
+		if atomicType == "" {
+			atomicType = model.ModelTypeChat
+		}
+		if atomicType != modelType {
+			return fmt.Errorf("model %d has type %s, route requires %s", member.ProviderModelID, atomicType, modelType)
+		}
+	}
+	return nil
+}
+
 func ListRoutes(c *gin.Context) {
 	routes, err := model.GetAllModelRoutes()
 	if err != nil {
@@ -93,6 +116,10 @@ func CreateRoute(c *gin.Context) {
 	modelType, ok := req.normalizedModelType()
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid model_type: " + req.ModelType})
+		return
+	}
+	if err := req.validateMembers(modelType); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	if _, err := model.ParseRoutePricingRules(req.PricingRules); err != nil {
@@ -152,6 +179,10 @@ func UpdateRoute(c *gin.Context) {
 	modelType, ok := req.normalizedModelType()
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid model_type: " + req.ModelType})
+		return
+	}
+	if err := req.validateMembers(modelType); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	if _, err := model.ParseRoutePricingRules(req.PricingRules); err != nil {

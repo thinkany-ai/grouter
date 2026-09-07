@@ -20,6 +20,9 @@ import (
 const DefaultSandboxRoute = "sandbox-default"
 
 type SandboxCreateRequest struct {
+	Model string `json:"model,omitempty"`
+	// Route is a short-lived compatibility alias for clients built against
+	// the separate runtime configuration API.
 	Route          string         `json:"route,omitempty"`
 	TimeoutSeconds *int           `json:"timeout_seconds,omitempty"`
 	Params         map[string]any `json:"params,omitempty"`
@@ -54,9 +57,12 @@ func CreateSandbox(c *gin.Context) {
 		sandboxError(c, http.StatusBadRequest, fmt.Errorf("invalid request: %w", err), "invalid_request_error")
 		return
 	}
-	req.Route = strings.TrimSpace(req.Route)
-	if req.Route == "" {
-		req.Route = DefaultSandboxRoute
+	req.Model = strings.TrimSpace(req.Model)
+	if req.Model == "" {
+		req.Model = strings.TrimSpace(req.Route)
+	}
+	if req.Model == "" {
+		req.Model = DefaultSandboxRoute
 	}
 	timeout := 900
 	if req.TimeoutSeconds != nil {
@@ -66,29 +72,36 @@ func CreateSandbox(c *gin.Context) {
 		sandboxError(c, http.StatusBadRequest, fmt.Errorf("timeout_seconds must be between 60 and 21600"), "invalid_request_error")
 		return
 	}
-	if !modelAllowed(c, req.Route) {
-		rejectModelAccess(c, req.Route)
+	if !modelAllowed(c, req.Model) {
+		rejectModelAccess(c, req.Model)
 		return
 	}
-	route, err := model.ResolveRuntimeRoute(model.RuntimeTypeSandbox, req.Route)
+	route, err := model.ResolveEnabledRoute(req.Model)
+	if err == nil && routeType(route) != model.ModelTypeSandbox {
+		err = fmt.Errorf("model %s is not a sandbox", req.Model)
+	}
 	if err != nil || len(route.Members) == 0 {
-		sandboxError(c, http.StatusNotFound, fmt.Errorf("no available sandbox provider for route: %s", req.Route), "invalid_request_error")
+		sandboxError(c, http.StatusNotFound, fmt.Errorf("no available sandbox provider for model: %s", req.Model), "invalid_request_error")
 		return
 	}
 
 	requestID := ensureRequestID(c)
 	attempts := make([]string, 0)
-	for _, member := range orderedRuntimeMembers(route.Members) {
-		profile := member.RuntimeProfile
-		provider := profile.Provider
+	for _, member := range orderedModelMembers(route.Members) {
+		atomic := member.ProviderModel
+		provider := atomic.Provider
 		adapter, ok := GetSandboxProvider(&provider)
 		if !ok {
 			attempts = append(attempts, provider.Name+": unsupported sandbox provider")
 			continue
 		}
-		params := mergeRequestParams(parseExtraParams(profile.DefaultParams), req.Params)
+		spec, pricing, selling, variant, prepareErr := prepareSandboxCreate(&req, &atomic, route, timeout)
+		if prepareErr != nil {
+			attempts = append(attempts, provider.Name+": "+prepareErr.Error())
+			continue
+		}
 		upstream, createErr := adapter.Create(c.Request.Context(), &provider, &SandboxCreateSpec{
-			RuntimeRef: profile.RuntimeRef, TimeoutSeconds: timeout, Params: params,
+			RuntimeRef: spec.RuntimeRef, TimeoutSeconds: timeout, Params: spec.Params,
 		})
 		if createErr != nil {
 			attempts = append(attempts, provider.Name+": "+createErr.Error())
@@ -112,20 +125,20 @@ func CreateSandbox(c *gin.Context) {
 		apiKeyName, _ := c.Get("token_name")
 		session := &model.SandboxSession{
 			ID: id, UserID: c.GetInt("user_id"), ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
-			RouteName: req.Route, RuntimeProfileID: profile.ID, RuntimeProfileName: profile.Name,
-			ProviderID: provider.ID, ProviderName: provider.Name, RuntimeRef: profile.RuntimeRef,
+			RouteName: req.Model, ProviderModelID: atomic.ID, ProviderModelName: atomic.Name,
+			ProviderID: provider.ID, ProviderName: provider.Name, UpstreamModel: variant.UpstreamModel,
 			Workspace: workspace, UpstreamSessionID: upstream.ID, UpstreamSecret: upstream.Secret,
 			Status: model.SandboxSessionActive, ExpiresAt: expiresAt,
-			CostPerRequest: profile.CostMicroUSDPerRequest, CostPerSecond: profile.CostMicroUSDPerSecond,
-			PricePerRequest: route.PriceMicroUSDPerRequest, PricePerSecond: route.PriceMicroUSDPerSecond,
-			MarkupBPS: route.MarkupBPS, UseMarkup: route.UseMarkup || route.InheritPrices,
+			MarkupBPS: route.MarkupBPS, UseMarkup: selling == nil,
 		}
+		session.CostPerRequest, session.CostPerSecond = runtimePriceSnapshot(pricing)
+		session.PricePerRequest, session.PricePerSecond = runtimePriceSnapshot(selling)
 		if err := model.CreateSandboxSession(session); err != nil {
 			_ = adapter.Close(context.Background(), &provider, upstream.ID, upstream.Secret)
 			sandboxError(c, http.StatusInternalServerError, fmt.Errorf("save sandbox session: %w", err), "server_error")
 			return
 		}
-		log.Printf("relay: sandbox route=%s provider=%d(%s) priority=%d", req.Route, provider.ID, provider.Name, member.Priority)
+		log.Printf("relay: sandbox model=%s provider=%d(%s) priority=%d", req.Model, provider.ID, provider.Name, member.Priority)
 		c.JSON(http.StatusCreated, sandboxSessionResponse(session, requestID, time.Since(start)))
 		return
 	}
@@ -133,8 +146,47 @@ func CreateSandbox(c *gin.Context) {
 	if len(attempts) > 0 {
 		message += ": " + strings.Join(attempts, "; ")
 	}
-	logSandboxFailure(req.Route, message, c, start)
+	logSandboxFailure(req.Model, message, c, start)
 	sandboxError(c, http.StatusBadGateway, errors.New(message), "upstream_error")
+}
+
+func prepareSandboxCreate(req *SandboxCreateRequest, atomic *model.ProviderModel, route *model.ModelRoute, timeout int) (*SandboxCreateSpec, *resolvedPricing, *resolvedPricing, *resolvedModelRule, error) {
+	base := parseExtraParams(atomic.ExtraParams)
+	params := mergeRequestParams(base, req.Params)
+	context := sandboxCreatePricingContext(timeout, params)
+	variant, err := resolveModelRule(atomic, context, atomic.UpstreamModel, base)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	params = mergeRequestParams(variant.ConfiguredParams, req.Params)
+	context = sandboxCreatePricingContext(timeout, params)
+	selling, err := resolveRoutePricing(route, context)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return &SandboxCreateSpec{RuntimeRef: variant.UpstreamModel, TimeoutSeconds: timeout, Params: params}, variant.Pricing, selling, variant, nil
+}
+
+func sandboxCreatePricingContext(timeout int, params map[string]any) map[string]any {
+	context := copyRequestParams(params)
+	if context == nil {
+		context = map[string]any{}
+	}
+	context["operation"] = "create"
+	context["timeout_seconds"] = float64(timeout)
+	context["params"] = copyRequestParams(params)
+	return context
+}
+
+// runtimePriceSnapshot extracts the dimensions that are settled when a
+// stateful session closes. Parameter-array charges are fixed at creation and
+// are folded into the request amount.
+func runtimePriceSnapshot(pricing *resolvedPricing) (perRequest, perSecond int64) {
+	if pricing == nil {
+		return 0, 0
+	}
+	return priceValue(pricing.Rates.PerRequestMicroUSD) + pricing.ParameterItemsMicroUSD,
+		priceValue(pricing.Rates.PerSecondMicroUSD)
 }
 
 func GetSandbox(c *gin.Context) {
@@ -421,8 +473,8 @@ func loadSandboxRuntime(c *gin.Context, requireActive bool) (*model.SandboxSessi
 	return session, adapter, provider, true
 }
 
-func orderedRuntimeMembers(members []model.RuntimeRouteMember) []model.RuntimeRouteMember {
-	byPriority := make(map[int][]model.RuntimeRouteMember)
+func orderedModelMembers(members []model.ModelRouteMember) []model.ModelRouteMember {
+	byPriority := make(map[int][]model.ModelRouteMember)
 	priorities := make([]int, 0)
 	seen := make(map[int]bool)
 	for _, member := range members {
@@ -439,9 +491,9 @@ func orderedRuntimeMembers(members []model.RuntimeRouteMember) []model.RuntimeRo
 			}
 		}
 	}
-	ordered := make([]model.RuntimeRouteMember, 0, len(members))
+	ordered := make([]model.ModelRouteMember, 0, len(members))
 	for _, priority := range priorities {
-		pool := append([]model.RuntimeRouteMember(nil), byPriority[priority]...)
+		pool := append([]model.ModelRouteMember(nil), byPriority[priority]...)
 		for len(pool) > 0 {
 			total := 0
 			for _, member := range pool {
@@ -501,9 +553,9 @@ func finalizeSandboxBilling(session *model.SandboxSession, status string) error 
 	rates, _ := json.Marshal(map[string]any{"per_request": session.CostPerRequest, "per_second": session.CostPerSecond})
 	sellingRates, _ := json.Marshal(map[string]any{"per_request": session.PricePerRequest, "per_second": session.PricePerSecond})
 	entry := &model.CallLog{
-		Model: session.RouteName, RouteName: session.RouteName, UpstreamModel: session.RuntimeRef,
+		Model: session.RouteName, RouteName: session.RouteName, UpstreamModel: session.UpstreamModel,
 		ProviderID: session.ProviderID, ProviderName: session.ProviderName,
-		ApiKeyID: session.ApiKeyID, ApiKeyName: session.ApiKeyName, CallType: model.RuntimeTypeSandbox,
+		ApiKeyID: session.ApiKeyID, ApiKeyName: session.ApiKeyName, CallType: model.ModelTypeSandbox,
 		PricingRates: string(rates), PricingUsage: string(usage), SellingPricingRates: string(sellingRates), SellingPricingUsage: string(usage),
 		MarkupBPS: session.MarkupBPS, CostMicroUSD: cost, ChargedMicroUSD: charged,
 		DurationMs: seconds * 1000, Status: "success", FinishReason: status,
@@ -514,7 +566,7 @@ func finalizeSandboxBilling(session *model.SandboxSession, status string) error 
 
 func sandboxSessionResponse(session *model.SandboxSession, requestID string, duration time.Duration) gin.H {
 	return gin.H{
-		"id": session.ID, "object": "sandbox.session", "route": session.RouteName, "profile": session.RuntimeProfileName,
+		"id": session.ID, "object": "sandbox.session", "model": session.RouteName, "provider_model": session.ProviderModelName,
 		"provider": session.ProviderName, "status": session.Status, "workspace": session.Workspace,
 		"expires_at": session.ExpiresAt, "created_at": session.CreatedAt, "request_id": requestID,
 		"duration_ms": duration.Milliseconds(),
@@ -533,7 +585,7 @@ func logSandboxOperation(session *model.SandboxSession, operation string, c *gin
 		Model: session.RouteName, RouteName: session.RouteName, UpstreamModel: operation,
 		ProviderID: session.ProviderID, ProviderName: session.ProviderName,
 		ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName), AppName: appName, AppURL: appURL,
-		RequestID: ensureRequestID(c), CallType: model.RuntimeTypeSandbox, DurationMs: time.Since(start).Milliseconds(),
+		RequestID: ensureRequestID(c), CallType: model.ModelTypeSandbox, DurationMs: time.Since(start).Milliseconds(),
 		Status: status, ErrorMessage: message,
 	})
 }
@@ -543,7 +595,7 @@ func logSandboxFailure(route, message string, c *gin.Context, start time.Time) {
 	apiKeyName, _ := c.Get("token_name")
 	appName, appURL := appInfo(c)
 	go model.CreateCallLog(&model.CallLog{
-		Model: route, RouteName: route, CallType: model.RuntimeTypeSandbox,
+		Model: route, RouteName: route, CallType: model.ModelTypeSandbox,
 		ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName), AppName: appName, AppURL: appURL,
 		RequestID: ensureRequestID(c), DurationMs: time.Since(start).Milliseconds(), Status: "error", ErrorMessage: truncateMessage(message),
 	})

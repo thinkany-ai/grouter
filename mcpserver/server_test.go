@@ -46,7 +46,6 @@ func TestServerPublishesCompactToolSet(t *testing.T) {
 
 	want := map[string]bool{
 		"grouter_list_models":         true,
-		"grouter_list_runtimes":       true,
 		"grouter_chat":                true,
 		"grouter_generate_image":      true,
 		"grouter_generate_video":      true,
@@ -334,7 +333,7 @@ func TestSandboxToolsDelegateToCloudRuntimeAPI(t *testing.T) {
 		name string
 		args map[string]any
 	}{
-		{"grouter_sandbox_create", map[string]any{"route": "sandbox-default", "timeout_seconds": 900.0}},
+		{"grouter_sandbox_create", map[string]any{"model": "sandbox-default", "timeout_seconds": 900.0}},
 		{"grouter_sandbox_exec", map[string]any{"session_id": "sbx_123", "command": "echo ok"}},
 		{"grouter_sandbox_read_file", map[string]any{"session_id": "sbx_123", "path": "app.js"}},
 		{"grouter_sandbox_write_file", map[string]any{"session_id": "sbx_123", "path": "app.js", "content": "ok"}},
@@ -451,7 +450,7 @@ func TestStreamableHTTPSupportsLegacyInitializeAndToolList(t *testing.T) {
 	if err := json.NewDecoder(list.Body).Decode(&response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Result.Tools) != 24 {
+	if len(response.Result.Tools) != 23 {
 		t.Fatalf("tools = %d", len(response.Result.Tools))
 	}
 }

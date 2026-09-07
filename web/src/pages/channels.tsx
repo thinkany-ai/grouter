@@ -376,9 +376,7 @@ export default function ProvidersPage() {
         provider_id: editingChannel?.id,
         base_url: form.base_url || undefined,
         models: testModel ? [testModel] : [],
-        model_type: isSandboxProvider(form.type) ? undefined : form.test_model_type,
-        runtime_type: isSandboxProvider(form.type) ? "sandbox" : undefined,
-        runtime_ref: isSandboxProvider(form.type) ? testModel : undefined,
+        model_type: isSandboxProvider(form.type) ? "sandbox" : form.test_model_type,
       })
       setTestResults(result)
     } catch (err) {
@@ -626,7 +624,7 @@ export default function ProvidersPage() {
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="test_model">{isSandboxProvider(form.type) ? t("Runtime template / image") : t("Test model")}</Label>
+              <Label htmlFor="test_model">{isSandboxProvider(form.type) ? t("Sandbox template / image") : t("Test model")}</Label>
               <div className={isSandboxProvider(form.type) ? "grid" : "grid grid-cols-[1fr_180px] gap-2"}>
                 <Input
                   id="test_model"

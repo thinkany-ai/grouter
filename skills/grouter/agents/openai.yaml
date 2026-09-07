@@ -1,0 +1,4 @@
+interface:
+  display_name: "gRouter"
+  short_description: "Route AI models, web tools, sandboxes, and browsers"
+  default_prompt: "Use $grouter to complete this request with the appropriate routed service."

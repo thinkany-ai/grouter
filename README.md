@@ -135,12 +135,12 @@ The machine-readable registry and model list are:
 ```text
 GET /api/v1/capabilities
 GET /api/v1/models
-GET /api/v1/runtimes
 ```
 
-Model objects include `model_type` and stable `capabilities` fields. Model IDs
-remain dynamic and should be discovered instead of copied into prompts or
-tool schemas.
+The model list is the unified service catalog. Objects use `model_type` to
+distinguish inference, web tools, sandboxes, and browsers, and include stable
+`capabilities` fields. IDs remain dynamic and should be discovered instead of
+copied into prompts or tool schemas.
 
 ### Remote MCP
 
@@ -174,10 +174,10 @@ To configure cloud browser tools:
 
 1. Add a Browserbase provider with its API key. The default base URL is
    `https://api.browserbase.com`.
-2. Open **Runtimes → Browsers** and add a Browserbase runtime profile.
-   Browserbase normally infers the project from the key; use the optional
-   runtime reference for a project ID when the key has multiple projects.
-3. Create a `browser-default` runtime route and attach one or more profiles.
+2. Open **Models** and add a `browser` model for the Browserbase provider.
+   The upstream model is optional; set it to a project ID when the key has
+   multiple projects, or use `params.project_id`.
+3. Open **Routes**, create `browser-default`, and attach one or more browser models.
    Provider selection, priority failover, and weighted balancing happen when a
    session is created. A session then stays pinned to the selected provider.
 
@@ -187,11 +187,12 @@ To configure cloud sandbox tools:
    Cloudflare requires the URL of a deployed official Sandbox Bridge. BoxLite
    requires a remotely deployed REST server; gRouter never embeds BoxLite or
    starts a local microVM.
-2. Open **Runtimes → Sandboxes** and add a profile for each provider. Set the
-   E2B template ID or BoxLite OCI image as the runtime reference; the
-   Cloudflare Bridge image is selected at bridge deployment time.
-3. Create `sandbox-default` and attach the profiles. Priority is the failover
-   tier, and weight balances profiles within one tier.
+2. Open **Models** and add a `sandbox` model for each provider. The upstream
+   model is optional: use it for an E2B template ID or BoxLite OCI image; the
+   Cloudflare Bridge image is selected at bridge deployment time. Provider
+   costs use the same per-request/per-second pricing rules as other models.
+3. Open **Routes**, create `sandbox-default`, and attach the sandbox models.
+   Priority is the failover tier, and weight balances models within one tier.
 
 Agents then use a portable cloud lifecycle:
 
@@ -268,7 +269,6 @@ Available model endpoints:
 | --- | --- | --- |
 | `GET` | `/api/v1/models` | List available public models. |
 | `GET` | `/api/v1/capabilities` | Discover stable REST, MCP, CLI, and skill capabilities. |
-| `GET` | `/api/v1/runtimes` | Discover enabled sandbox and browser routes separately from models. |
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
 | `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
 | `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
@@ -283,7 +283,7 @@ Available model endpoints:
 | `GET` | `/api/v1/music/generations/{id}` | Poll a music job. Same collection, `DELETE` and `/content` routes as audio. |
 | `POST` | `/api/v1/web/search` | Routed web search. `model` defaults to `web-search`; accepts `query`, `max_results`, `mode`, domain/date filters, and `params`. |
 | `POST` | `/api/v1/web/fetch` | Routed page extraction. `model` defaults to `web-fetch`; accepts `urls`, `format`, `mode`, `max_characters`, and `params`. |
-| `POST` | `/api/v1/sandbox/sessions` | Create a routed cloud sandbox. `route` defaults to `sandbox-default`; accepts timeout and provider params. |
+| `POST` | `/api/v1/sandbox/sessions` | Create a routed cloud sandbox. `model` defaults to `sandbox-default`; accepts timeout and provider params. |
 | `GET` | `/api/v1/sandbox/sessions/{id}` | Read the caller-owned sandbox status. |
 | `POST` | `/api/v1/sandbox/sessions/{id}/exec` | Execute a command in the pinned cloud sandbox, optionally in the background. |
 | `GET`, `PUT` | `/api/v1/sandbox/sessions/{id}/files` | Read or write a UTF-8/base64 file. |
@@ -328,7 +328,7 @@ of a queued task that later fails. A matched variant must also have at least one
 applicable charge; otherwise it is rejected before the provider call. An
 explicitly matched zero-rate charge remains valid for intentionally free use.
 
-The rule system is identical for chat, image, video, audio, music, search, fetch, and browser models;
+The rule system is identical for chat, image, video, audio, music, search, fetch, sandbox, and browser models;
 `mode` is only a compatibility match field, never a routing requirement. For
 video, the gateway derives reference-to-video when any `reference_*_urls`
 field is non-empty, image-to-video when `first_image_url` is present, and text-to-video

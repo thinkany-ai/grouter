@@ -25,6 +25,7 @@ type PricingRuleRow = { name: string; condition_logic: ConditionLogic; condition
 const FAL_PROVIDER_TYPE = 7
 const ELEVENLABS_PROVIDER_TYPE = 14
 const BROWSERBASE_PROVIDER_TYPE = 18
+const SANDBOX_PROVIDER_TYPES = new Set([19, 20, 21])
 const CHARGE_UNIT_OPTIONS: { value: ChargeUnit; label: string; suffix: string }[] = [
   { value: "request", label: "Per request", suffix: "/ request" },
   { value: "output", label: "Per generated output", suffix: "/ output" },
@@ -52,9 +53,25 @@ const CONDITION_PATHS: Record<string, string[]> = {
   music: ["audio", "lyrics", "instrumental", "duration", "params.variant"],
   search: ["mode", "topic", "time_range", "start_date", "end_date", "include_domains", "exclude_domains", "language", "country", "safe_search", "include_content", "max_results", "params.variant"],
   fetch: ["mode", "format", "max_characters", "urls", "url_count", "params.variant"],
+  sandbox: ["operation", "timeout_seconds", "params.template", "params.image", "params.region", "params.variant"],
   browser: ["operation", "timeout_seconds", "region", "viewport_width", "viewport_height", "proxies", "params.project_id", "params.variant"],
 }
 type Form = { provider_id: string; name: string; display_name: string; model_type: string; pricingRules: PricingRuleRow[]; params: ParamRow[]; enabled: boolean }
+type ModelScope = "all" | "generation" | "tools" | "sessions"
+
+const MODEL_SCOPES: Array<{ value: ModelScope; label: string }> = [
+  { value: "all", label: "All services" },
+  { value: "generation", label: "Generation" },
+  { value: "tools", label: "Agent tools" },
+  { value: "sessions", label: "Stateful sessions" },
+]
+
+const modelMatchesScope = (modelType: string, scope: ModelScope) => {
+  if (scope === "all") return true
+  if (scope === "tools") return modelType === "search" || modelType === "fetch"
+  if (scope === "sessions") return modelType === "sandbox" || modelType === "browser"
+  return !["search", "fetch", "sandbox", "browser"].includes(modelType)
+}
 
 const newCharge = (unit: ChargeUnit, price = "0"): ChargeRow => ({ unit, price, condition_logic: "all", conditions: [], parameter_path: "", included_units: "0" })
 const defaultCharges = (modelType: string): ChargeRow[] => {
@@ -135,6 +152,16 @@ const configuredUpstream = (form: Form) => (form.pricingRules.find(rule => rule.
 
 const browserUpstream = (modelType: string, provider: Provider | undefined, current: string) =>
   modelType === "browser" && provider?.type === BROWSERBASE_PROVIDER_TYPE && !current.trim() ? "browser" : current
+
+const providerSupportsType = (provider: Provider, modelType: string) => {
+  if (SANDBOX_PROVIDER_TYPES.has(provider.type)) return modelType === "sandbox"
+  if (provider.type === BROWSERBASE_PROVIDER_TYPE) return modelType === "browser"
+  if (provider.type === 15 || provider.type === 16) return modelType === "search" || modelType === "fetch"
+  if (provider.type === 17) return modelType === "search"
+  return modelType !== "sandbox" && modelType !== "browser"
+}
+
+const requiresUpstream = (modelType: string) => !["search", "fetch", "sandbox", "browser"].includes(modelType)
 
 const parseTypedValue = (value: string): unknown => {
   try { return JSON.parse(value) } catch { return value }
@@ -337,7 +364,8 @@ export default function ModelsPage() {
   const [deleteTarget, setDeleteTarget] = useState<ProviderModel | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [copiedName, setCopiedName] = useState<string | null>(null)
-  const selectedProvider = providers.find(p => p.id === Number(form.provider_id))
+  const [scope, setScope] = useState<ModelScope>("all")
+  const eligibleProviders = providers.filter(provider => providerSupportsType(provider, form.model_type))
 
   const copyName = async (name: string) => {
     try {
@@ -359,7 +387,7 @@ export default function ModelsPage() {
 
   const startCreate = () => {
     setEditing(null)
-    setForm({ ...emptyForm, provider_id: providers[0]?.id.toString() ?? "", pricingRules: [defaultRule("chat")], params: [] })
+    setForm({ ...emptyForm, provider_id: providers.find(provider => providerSupportsType(provider, "chat"))?.id.toString() ?? "", pricingRules: [defaultRule("chat")], params: [] })
     setTestResult(null)
     setOpen(true)
   }
@@ -466,9 +494,9 @@ export default function ModelsPage() {
     return { ...charge, condition_logic: conditions.length ? charge.condition_logic : "all", conditions }
   }) } : rule) }))
   const save = async () => {
-    if (!form.name.trim() || !form.provider_id || !configuredUpstream(form)) { toast({ title: t("Name, provider and provider model name are required"), variant: "destructive" }); return }
+    if (!form.name.trim() || !form.provider_id || (requiresUpstream(form.model_type) && !configuredUpstream(form))) { toast({ title: t("Name, provider and upstream model are required for this type"), variant: "destructive" }); return }
     const invalidCondition = (condition: PricingConditionRow) => !condition.key.trim() || (conditionNeedsValue(condition.operator) && !condition.value.trim())
-    if (!form.pricingRules.length || form.pricingRules.some(rule => !rule.upstream_model.trim() || !rule.charges.length || rule.conditions.some(invalidCondition) || rule.charges.some(charge => charge.conditions.some(invalidCondition)))) { toast({ title: t("Every request variant needs a provider model, at least one charge, and valid conditions"), variant: "destructive" }); return }
+    if (!form.pricingRules.length || form.pricingRules.some(rule => (requiresUpstream(form.model_type) && !rule.upstream_model.trim()) || !rule.charges.length || rule.conditions.some(invalidCondition) || rule.charges.some(charge => charge.conditions.some(invalidCondition)))) { toast({ title: t("Every request variant needs an upstream model when required, at least one charge, and valid conditions"), variant: "destructive" }); return }
     if (form.pricingRules.some(rule => [...rule.conditions, ...rule.charges.flatMap(charge => charge.conditions)].some(condition => condition.operator === "in" && !Array.isArray(parseTypedValue(condition.value))))) { toast({ title: t("The is-one-of operator requires a JSON array value"), variant: "destructive" }); return }
     if (form.pricingRules.some(rule => rule.charges.some(charge => !Number.isFinite(Number(charge.price)) || Number(charge.price) < 0 || (charge.unit === "parameter_items" && (!charge.parameter_path.trim() || !Number.isInteger(Number(charge.included_units)) || Number(charge.included_units) < 0))))) { toast({ title: t("Each charge needs a non-negative price; parameter array charges also need a path and non-negative free item count"), variant: "destructive" }); return }
     if (form.pricingRules.some(rule => {
@@ -492,7 +520,7 @@ export default function ModelsPage() {
   const handleTest = async () => {
     const provider = providers.find(p => p.id === Number(form.provider_id))
     const upstream = configuredUpstream(form)
-    if (!provider || !upstream) { toast({ title: t("Select a provider and enter the provider model name first"), variant: "destructive" }); return }
+    if (!provider || (requiresUpstream(form.model_type) && !upstream)) { toast({ title: t("Select a provider and enter the upstream model when required"), variant: "destructive" }); return }
     setTesting(true)
     setTestResult(null)
     try {
@@ -513,21 +541,34 @@ export default function ModelsPage() {
     }
   }
 
-  const totalPages = Math.max(1, Math.ceil(models.length / PAGE_SIZE))
+  const filteredModels = models.filter(item => modelMatchesScope(item.model_type || "chat", scope))
+  const totalPages = Math.max(1, Math.ceil(filteredModels.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
-  const visibleModels = models.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  const visibleModels = filteredModels.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   return <div className="space-y-6">
     <div className="flex items-end justify-between gap-4">
-      <div><h1 className="text-2xl font-bold tracking-tight">{t("Models")}</h1><p className="text-muted-foreground">{t("Atomic models with cost prices. An enabled model is directly callable by its name; a route with the same name takes precedence.")}</p></div>
+      <div><h1 className="text-2xl font-bold tracking-tight">{t("Models")}</h1><p className="text-muted-foreground">{t("Provider-backed models, tools, and session runtimes share one catalog. Routes add load balancing, failover, and caller pricing.")}</p></div>
       <div className="flex items-center gap-2">
         <RefreshButton loading={loading} onRefresh={load} />
         <Button onClick={startCreate} disabled={!providers.length}><Plus className="mr-2 h-4 w-4" />{t("Add Model")}</Button>
       </div>
     </div>
+    <div className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="rounded-md border bg-background px-2 py-1 font-medium text-foreground">{t("Provider credentials")}</span>
+        <span>→</span>
+        <span className="rounded-md border bg-background px-2 py-1 font-medium text-foreground">{t("Model capability")}</span>
+        <span>→</span>
+        <span className="rounded-md border bg-background px-2 py-1 font-medium text-foreground">{t("Route policy")}</span>
+      </div>
+      <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+        {MODEL_SCOPES.map(item => <button key={item.value} type="button" onClick={() => { setScope(item.value); setPage(1) }} className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${scope === item.value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{t(item.label)}</button>)}
+      </div>
+    </div>
     <div className="data-panel">
-      <Table><TableHeader><TableRow><TableHead>{t("Name")}</TableHead><TableHead>{t("Provider cost")}</TableHead><TableHead>{t("Provider")} / {t("Model")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="w-32" /></TableRow></TableHeader>
-      <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">{t("Loading models…")}</TableCell></TableRow> : models.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">{t("No models yet. Add one to make it available to routes.")}</TableCell></TableRow> : visibleModels.map(m => <TableRow key={m.id}>
+      <Table><TableHeader><TableRow><TableHead>{t("Name")}</TableHead><TableHead>{t("Provider cost")}</TableHead><TableHead>{t("Provider")} / {t("Upstream")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="w-32" /></TableRow></TableHeader>
+      <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">{t("Loading models…")}</TableCell></TableRow> : filteredModels.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">{t("No services in this category. Add a model to make it available directly or through routes.")}</TableCell></TableRow> : visibleModels.map(m => <TableRow key={m.id}>
         <TableCell>
           <div className="flex items-center gap-2">
             <span className="font-mono text-sm font-semibold">{m.name}</span>
@@ -549,13 +590,13 @@ export default function ModelsPage() {
           : isMediaType(m.model_type)
           ? <TableCell className="tabular-nums">{mediaPriceLabel(m, m.model_type)}</TableCell>
           : <TableCell className="tabular-nums">${microToUSD(m.input_price_micro_usd_per_m)} / ${microToUSD(m.output_price_micro_usd_per_m)}</TableCell>}
-        <TableCell><div className="flex items-center gap-2"><span className="font-mono text-xs text-muted-foreground"><span className="font-medium not-italic text-foreground">{m.provider.name}</span>/{pricingRulesToRows(m.pricing_rules, m)[0]?.upstream_model || m.upstream_model}</span>{pricingRulesToRows(m.pricing_rules, m).length > 1 && <Badge variant="secondary">{t("{count} variants", { count: pricingRulesToRows(m.pricing_rules, m).length })}</Badge>}</div></TableCell>
+        <TableCell><div className="flex items-center gap-2"><span className="font-mono text-xs text-muted-foreground"><span className="font-medium not-italic text-foreground">{m.provider.name}</span>{(pricingRulesToRows(m.pricing_rules, m)[0]?.upstream_model || m.upstream_model) ? `/${pricingRulesToRows(m.pricing_rules, m)[0]?.upstream_model || m.upstream_model}` : ""}</span>{pricingRulesToRows(m.pricing_rules, m).length > 1 && <Badge variant="secondary">{t("{count} variants", { count: pricingRulesToRows(m.pricing_rules, m).length })}</Badge>}</div></TableCell>
         <TableCell><Badge variant={m.status === 1 ? "default" : "secondary"}>{m.status === 1 ? t("Enabled") : t("Disabled")}</Badge></TableCell>
         <TableCell><div className="flex justify-end"><Button variant="ghost" size="icon" aria-label={t("Duplicate model")} title={t("Duplicate model")} onClick={() => startDuplicate(m)}><Copy className="h-4 w-4 text-muted-foreground"/></Button><Button variant="ghost" size="icon" aria-label="Edit model" onClick={() => startEdit(m)}><Pencil className="h-4 w-4"/></Button><Button variant="ghost" size="icon" aria-label="Delete model" onClick={() => setDeleteTarget(m)}><Trash2 className="h-4 w-4 text-muted-foreground"/></Button></div></TableCell>
       </TableRow>)}</TableBody></Table>
     </div>
-    <DataPagination page={currentPage} total={models.length} loading={loading} onPageChange={setPage} />
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="sm:max-w-6xl"><DialogHeader><DialogTitle>{editing ? t("Edit model") : t("Add model")}</DialogTitle><DialogDescription>{t("Each ordered rule matches a request, chooses the provider model and variant defaults, then applies provider cost in USD.")}</DialogDescription></DialogHeader>
+    <DataPagination page={currentPage} total={filteredModels.length} loading={loading} onPageChange={setPage} />
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="sm:max-w-6xl"><DialogHeader><DialogTitle>{editing ? t("Edit model") : t("Add model")}</DialogTitle><DialogDescription>{t("Each ordered rule matches a request, chooses the provider endpoint or template, and applies provider cost in USD.")}</DialogDescription></DialogHeader>
       <div className="grid gap-5 py-2"><div className="grid grid-cols-2 gap-4"><div className="grid gap-2"><Label>{t("Name")}</Label><Input value={form.name} onChange={e => setForm(f => ({...f, name:e.target.value}))} placeholder="deepseek-v4-flash"/></div>
       <div className="grid gap-2"><Label>{t("Display name")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label><Input value={form.display_name} onChange={e => setForm(f => ({...f, display_name:e.target.value}))} placeholder="DeepSeek V4 Flash"/></div></div>
       <div className="grid grid-cols-2 gap-4"><div className="grid gap-2"><Label>{t("Provider")}</Label>
@@ -563,14 +604,15 @@ export default function ModelsPage() {
           const provider = providers.find(p => p.id === Number(v))
           const upstream = browserUpstream(f.model_type, provider, configuredUpstream(f))
           return suggestKnownPricing({...f, provider_id:String(v), pricingRules: f.pricingRules.map(rule => rule.conditions.length === 0 ? {...rule, upstream_model: upstream} : rule)}, provider)
-        })} items={providers.map(p => ({ value: String(p.id), label: p.name }))}>
+        })} items={eligibleProviders.map(p => ({ value: String(p.id), label: p.name }))}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>{providers.map(p => <SelectItem key={p.id} value={String(p.id)}>{p.name}</SelectItem>)}</SelectContent>
+          <SelectContent>{eligibleProviders.map(p => <SelectItem key={p.id} value={String(p.id)}>{p.name}</SelectItem>)}</SelectContent>
         </Select></div><div className="grid gap-2"><Label>{t("Type")}</Label>
         <Select value={form.model_type} onValueChange={v => setForm(f => {
           const modelType = String(v)
-          const upstream = browserUpstream(modelType, selectedProvider, configuredUpstream(f))
-          return suggestKnownPricing({...f, model_type: modelType, pricingRules: [defaultRule(modelType, upstream)]}, selectedProvider)
+          const provider = providers.find(item => providerSupportsType(item, modelType) && item.id === Number(f.provider_id)) ?? providers.find(item => providerSupportsType(item, modelType))
+          const upstream = browserUpstream(modelType, provider, requiresUpstream(modelType) ? configuredUpstream(f) : "")
+          return suggestKnownPricing({...f, provider_id: provider ? String(provider.id) : "", model_type: modelType, pricingRules: [defaultRule(modelType, upstream)]}, provider)
         })} items={MODEL_TYPE_OPTIONS.map(o => ({ value: o.value, label: t(o.label) }))}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>{MODEL_TYPE_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{t(o.label)}</SelectItem>)}</SelectContent>
@@ -631,7 +673,7 @@ export default function ModelsPage() {
               <div className="hidden pt-8 text-center font-mono text-sm font-semibold text-indigo-400 lg:block">→</div>
               <div className="space-y-2 rounded-md border border-violet-100 bg-violet-50/35 p-2.5 dark:border-violet-950 dark:bg-violet-950/20">
                 <div className="flex items-center justify-between"><span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-violet-700 dark:text-violet-300">{t("Call provider")}</span><Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => addRuleParam(ruleIndex)}><Plus className="mr-1 h-3 w-3"/>{t("Default param")}</Button></div>
-                <div className="grid gap-1"><span className="text-[10px] font-medium text-muted-foreground">{t("Provider model")}</span><Input value={rule.upstream_model} onChange={e => setRuleEndpoint(ruleIndex, e.target.value)} placeholder={form.model_type === "browser" ? "browser" : "minimax/h3/image-to-video"} className="h-8 font-mono text-xs"/></div>
+                <div className="grid gap-1"><span className="text-[10px] font-medium text-muted-foreground">{t(requiresUpstream(form.model_type) ? "Provider model" : "Upstream model / template (optional)")}</span><Input value={rule.upstream_model} onChange={e => setRuleEndpoint(ruleIndex, e.target.value)} placeholder={form.model_type === "sandbox" ? t("Default provider template") : form.model_type === "browser" ? t("Browser project ID or browser") : "minimax/h3/image-to-video"} className="h-8 font-mono text-xs"/></div>
                 {rule.params.length === 0 && <p className="rounded-md border border-dashed border-violet-200 bg-background/70 px-2.5 py-2 text-[11px] leading-4 text-muted-foreground">{t("No default parameters for this variant.")}</p>}
                 {rule.params.map((param, paramIndex) => <div key={paramIndex} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_28px] items-center gap-1.5">
                   <Input value={param.key} onChange={e => setRuleParamAt(ruleIndex, paramIndex, { key: e.target.value })} placeholder="duration" className="h-8 font-mono text-xs"/>
@@ -715,7 +757,7 @@ export default function ModelsPage() {
         {!r.success && r.error && <div className="mt-2 whitespace-pre-wrap break-all rounded bg-red-50 px-2.5 py-2 font-mono text-xs leading-relaxed text-red-700">{r.error}</div>}
         {r.success && r.warning && <div className="mt-2 whitespace-pre-wrap break-all rounded bg-amber-50 px-2.5 py-2 font-mono text-xs leading-relaxed text-amber-700">{r.warning}</div>}
       </div>)}</div>
-      <DialogFooter><Button variant="outline" onClick={handleTest} disabled={testing || saving || !form.provider_id || !configuredUpstream(form)}>{testing ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin"/> : <FlaskConical className="mr-1.5 h-4 w-4"/>}{t("Test")}</Button><Button onClick={save} disabled={saving}>{saving ? t("Saving…") : t("Save")}</Button></DialogFooter></DialogContent></Dialog>
+      <DialogFooter><Button variant="outline" onClick={handleTest} disabled={testing || saving || !form.provider_id || (requiresUpstream(form.model_type) && !configuredUpstream(form))}>{testing ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin"/> : <FlaskConical className="mr-1.5 h-4 w-4"/>}{t("Test")}</Button><Button onClick={save} disabled={saving}>{saving ? t("Saving…") : t("Save")}</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={!!deleteTarget} onOpenChange={v => !v && setDeleteTarget(null)}>
       <DialogContent>
         <DialogHeader>

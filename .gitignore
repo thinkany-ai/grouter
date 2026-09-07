@@ -10,9 +10,9 @@ env.*.toml
 *.p12
 
 # Build output
-grouter
-grouter.exe
-grouter-cli
+/grouter
+/grouter.exe
+/grouter-cli
 dist/
 tmp/
 coverage/

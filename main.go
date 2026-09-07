@@ -17,7 +17,7 @@ func main() {
 
 	model.InitDB()
 	relay.StartSandboxSessionSweeper()
-	relay.StartBrowserRuntimeSweeper()
+	relay.StartBrowserSessionSweeper()
 
 	r := api.SetupRouter()
 	serveIntegrationSkills(r)

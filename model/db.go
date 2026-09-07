@@ -50,9 +50,23 @@ func InitDB() {
 	}
 
 	hadBillingMode := DB.Migrator().HasColumn(&ProviderModel{}, "billing_mode")
-	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &RuntimeProfile{}, &RuntimeRoute{}, &RuntimeRouteMember{}, &Setting{}, &GenerationTask{}, &BrowserSession{}, &SandboxSession{})
+	// Runtime profiles/routes were folded into provider_models/model_routes.
+	// Keep the legacy session columns nullable while an existing installation
+	// is migrated; new sessions only use provider_model_id.
+	if DB.Migrator().HasTable("sandbox_sessions") && DB.Migrator().HasColumn("sandbox_sessions", "runtime_profile_id") {
+		DB.Exec(`ALTER TABLE sandbox_sessions ALTER COLUMN runtime_profile_id DROP NOT NULL`)
+	}
+	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &Setting{}, &GenerationTask{}, &BrowserSession{}, &SandboxSession{})
 	if err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
+	}
+	// Runtime profiles can produce several model rows for one provider. Ensure
+	// the legacy public_model index has its partial form before importing them.
+	if err := migrateProviderModelIndexes(); err != nil {
+		log.Fatalf("failed to migrate provider model indexes: %v", err)
+	}
+	if err := migrateRuntimeConfigsToModels(); err != nil {
+		log.Fatalf("failed to migrate runtime configurations into models: %v", err)
 	}
 	if !hadBillingMode {
 		// Existing direct ElevenLabs rows obtain exact usage from the
@@ -100,9 +114,6 @@ func InitDB() {
 	}
 	if err := migrateSecretEncryption(); err != nil {
 		log.Fatalf("failed to encrypt stored secrets: %v", err)
-	}
-	if err := migrateProviderModelIndexes(); err != nil {
-		log.Fatalf("failed to migrate provider model indexes: %v", err)
 	}
 	if err := migrateLegacyProviderModels(); err != nil {
 		log.Fatalf("failed to migrate legacy provider models: %v", err)

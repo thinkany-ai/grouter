@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,10 +17,10 @@ type ProviderModelRequest struct {
 	ProviderID        int    `json:"provider_id" binding:"required"`
 	Name              string `json:"name" binding:"required"` // required, globally unique
 	DisplayName       string `json:"display_name"`            // optional human-friendly label
-	UpstreamModel     string `json:"upstream_model" binding:"required"`
+	UpstreamModel     string `json:"upstream_model"`
 	EditUpstreamModel string `json:"edit_upstream_model"` // optional image-edit model id
 
-	ModelType                    string `json:"model_type"` // "chat" (default), "image", "video", "audio", "music", "search", "fetch" or "browser"
+	ModelType                    string `json:"model_type"` // includes provider-backed tools and stateful runtimes
 	InputPriceMicroUSDPerM       int64  `json:"input_price_micro_usd_per_m"`
 	OutputPriceMicroUSDPerM      int64  `json:"output_price_micro_usd_per_m"`
 	CachedInputPriceMicroUSDPerM int64  `json:"cached_input_price_micro_usd_per_m"`
@@ -63,6 +64,43 @@ func (r *ProviderModelRequest) normalizedBillingMode(modelType string) (string, 
 	return mode, true
 }
 
+func upstreamModelRequired(modelType string) bool {
+	switch modelType {
+	case model.ModelTypeSearch, model.ModelTypeFetch, model.ModelTypeSandbox, model.ModelTypeBrowser:
+		return false
+	default:
+		return true
+	}
+}
+
+func providerSupportsModelType(providerType int, modelType string) bool {
+	switch providerType {
+	case model.ProviderTypeE2B, model.ProviderTypeCFSandbox, model.ProviderTypeBoxLite:
+		return modelType == model.ModelTypeSandbox
+	case model.ProviderTypeBrowserbase:
+		return modelType == model.ModelTypeBrowser
+	case model.ProviderTypeTavily, model.ProviderTypeExa:
+		return modelType == model.ModelTypeSearch || modelType == model.ModelTypeFetch
+	case model.ProviderTypeSearXNG:
+		return modelType == model.ModelTypeSearch
+	}
+	return modelType != model.ModelTypeSandbox && modelType != model.ModelTypeBrowser
+}
+
+func validateProviderModelBinding(providerID int, modelType, upstreamModel string) error {
+	provider, err := model.GetProviderByID(providerID)
+	if err != nil {
+		return fmt.Errorf("provider not found")
+	}
+	if !providerSupportsModelType(provider.Type, modelType) {
+		return fmt.Errorf("provider %s does not support %s models", model.ProviderTypeName(provider.Type), modelType)
+	}
+	if upstreamModelRequired(modelType) && strings.TrimSpace(upstreamModel) == "" {
+		return fmt.Errorf("upstream_model is required for %s models", modelType)
+	}
+	return nil
+}
+
 func ListProviderModels(c *gin.Context) {
 	models, err := model.GetAllProviderModels()
 	if err != nil {
@@ -81,6 +119,10 @@ func CreateProviderModel(c *gin.Context) {
 	modelType, ok := req.normalizedModelType()
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid model_type: " + req.ModelType})
+		return
+	}
+	if err := validateProviderModelBinding(req.ProviderID, modelType, req.UpstreamModel); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	billingMode, ok := req.normalizedBillingMode(modelType)
@@ -159,6 +201,10 @@ func UpdateProviderModel(c *gin.Context) {
 	modelType, ok := req.normalizedModelType()
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid model_type: " + req.ModelType})
+		return
+	}
+	if err := validateProviderModelBinding(req.ProviderID, modelType, req.UpstreamModel); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	billingMode, ok := req.normalizedBillingMode(modelType)

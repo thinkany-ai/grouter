@@ -157,9 +157,7 @@ export interface TestProviderRequest {
   provider_id?: number
   base_url?: string
   models: string[]
-  model_type?: string // "chat", "image", "video", "audio", "music", "search" or "fetch"
-  runtime_type?: "sandbox"
-  runtime_ref?: string
+  model_type?: string // includes search, fetch, sandbox, and browser services
   openrouter_order?: string[]
   openrouter_only?: string[]
   openrouter_ignore?: string[]
@@ -252,7 +250,7 @@ export interface ProviderModel {
   display_name: string // optional human-friendly label
   upstream_model: string
   edit_upstream_model: string // optional image-to-image / image-to-video / audio-to-audio model id (e.g. fal's ".../edit")
-  model_type: string // includes "search" and "fetch"
+  model_type: string // includes search, fetch, sandbox, and browser services
   input_price_micro_usd_per_m: number
   output_price_micro_usd_per_m: number
   cached_input_price_micro_usd_per_m: number
@@ -335,75 +333,6 @@ export interface RouteRequest {
   markup_bps: number
   status?: number
   members: RouteMemberRequest[]
-}
-
-export type RuntimeType = "sandbox" | "browser"
-
-export interface RuntimeProfile {
-  id: number
-  name: string
-  display_name: string
-  runtime_type: RuntimeType
-  provider_id: number
-  provider: Provider
-  runtime_ref: string
-  capabilities: string[]
-  default_params: string
-  cost_micro_usd_per_request: number
-  cost_micro_usd_per_second: number
-  status: number
-  created_at: string
-  updated_at: string
-}
-
-export interface RuntimeProfileRequest {
-  name: string
-  display_name: string
-  runtime_type: RuntimeType
-  provider_id: number
-  runtime_ref: string
-  capabilities: string[]
-  default_params: string
-  cost_micro_usd_per_request: number
-  cost_micro_usd_per_second: number
-  status?: number
-}
-
-export interface RuntimeRouteMember {
-  id: number
-  runtime_route_id: number
-  runtime_profile_id: number
-  runtime_profile: RuntimeProfile
-  priority: number
-  weight: number
-  status: number
-}
-
-export interface RuntimeRoute {
-  id: number
-  name: string
-  display_name: string
-  runtime_type: RuntimeType
-  price_micro_usd_per_request: number
-  price_micro_usd_per_second: number
-  markup_bps: number
-  use_markup: boolean
-  status: number
-  members: RuntimeRouteMember[]
-  created_at: string
-  updated_at: string
-}
-
-export interface RuntimeRouteRequest {
-  name: string
-  display_name: string
-  runtime_type: RuntimeType
-  price_micro_usd_per_request: number
-  price_micro_usd_per_second: number
-  markup_bps: number
-  use_markup: boolean
-  status?: number
-  members: Array<{ runtime_profile_id: number; priority: number; weight: number; status?: number }>
 }
 
 export interface ListLogsResponse {
@@ -560,44 +489,6 @@ export async function updateRoute(id: number, req: RouteRequest): Promise<ModelR
 
 export async function deleteRoute(id: number): Promise<void> {
   await apiFetch(`/api/routes/${id}`, { method: "DELETE" })
-}
-
-export async function listRuntimeProfiles(): Promise<RuntimeProfile[]> {
-  const res = await apiFetch<{ data: RuntimeProfile[] }>("/api/runtime-profiles")
-  return res.data ?? []
-}
-
-export async function createRuntimeProfile(req: RuntimeProfileRequest): Promise<RuntimeProfile> {
-  const res = await apiFetch<{ data: RuntimeProfile }>("/api/runtime-profiles", { method: "POST", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function updateRuntimeProfile(id: number, req: RuntimeProfileRequest): Promise<RuntimeProfile> {
-  const res = await apiFetch<{ data: RuntimeProfile }>(`/api/runtime-profiles/${id}`, { method: "PUT", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function deleteRuntimeProfile(id: number): Promise<void> {
-  await apiFetch(`/api/runtime-profiles/${id}`, { method: "DELETE" })
-}
-
-export async function listRuntimeRoutes(): Promise<RuntimeRoute[]> {
-  const res = await apiFetch<{ data: RuntimeRoute[] }>("/api/runtime-routes")
-  return res.data ?? []
-}
-
-export async function createRuntimeRoute(req: RuntimeRouteRequest): Promise<RuntimeRoute> {
-  const res = await apiFetch<{ data: RuntimeRoute }>("/api/runtime-routes", { method: "POST", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function updateRuntimeRoute(id: number, req: RuntimeRouteRequest): Promise<RuntimeRoute> {
-  const res = await apiFetch<{ data: RuntimeRoute }>(`/api/runtime-routes/${id}`, { method: "PUT", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function deleteRuntimeRoute(id: number): Promise<void> {
-  await apiFetch(`/api/runtime-routes/${id}`, { method: "DELETE" })
 }
 
 export async function listProviderModels(): Promise<ProviderModel[]> {

@@ -95,7 +95,7 @@ export default function PlaygroundPage() {
       // Both public routes and atomic models are callable. Keeping both here
       // is especially important for audio providers, which are often tested
       // directly before a public route is created.
-      const supported = list.filter(model => model.type !== "browser")
+      const supported = list.filter(model => model.type !== "browser" && model.type !== "sandbox")
       setModels(supported)
       setSelectedKey(k => k || (keys.find(x => x.status === 1)?.key ?? ""))
       setSelectedModel(m => m || (supported[0]?.name ?? ""))
