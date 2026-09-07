@@ -556,19 +556,29 @@ export default function ProvidersPage() {
                   value={selectedProviderType}
                   onValueChange={(option: ProviderTypeOption | null) => option && selectProviderType(Number(option.value))}
                 >
-                  <Combobox.InputGroup className="relative flex h-9 w-full items-center rounded-lg border border-input bg-transparent transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
-                    <Search className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground" />
-                    <Combobox.Input id="type" placeholder={t("Search providers…")} className="h-full w-full bg-transparent pr-10 pl-9 text-sm outline-none placeholder:text-muted-foreground" />
-                    <Combobox.Trigger aria-label={t("Open provider types")} className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-lg text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
-                      <ChevronsUpDown className="size-4" />
-                    </Combobox.Trigger>
-                  </Combobox.InputGroup>
+                  <Combobox.Trigger
+                    id="type"
+                    aria-label={t("Open provider types")}
+                    className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-3 text-left text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:border-ring data-popup-open:ring-3 data-popup-open:ring-ring/50 dark:bg-input/30"
+                  >
+                    <Combobox.Value />
+                    <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+                  </Combobox.Trigger>
                   <Combobox.Portal>
                     <Combobox.Positioner sideOffset={4} align="start" className="isolate z-50 outline-none">
                       <Combobox.Popup
                         className="origin-(--transform-origin) overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
                         style={{ width: "var(--anchor-width)", maxWidth: "var(--available-width)" }}
+                        aria-label={t("Provider Type")}
                       >
+                        <div className="relative border-b bg-popover p-2">
+                          <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                          <Combobox.Input
+                            autoFocus
+                            placeholder={t("Search providers…")}
+                            className="h-9 w-full rounded-md border border-input bg-background pr-3 pl-9 text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/40"
+                          />
+                        </div>
                         <Combobox.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{t("No providers found")}</Combobox.Empty>
                         <Combobox.List
                           className="overflow-y-auto overscroll-contain p-1 outline-none"
