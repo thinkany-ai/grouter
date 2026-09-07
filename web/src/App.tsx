@@ -6,8 +6,7 @@ import LoginPage from "@/pages/login"
 import ProvidersPage from "@/pages/channels"
 import ApiKeysPage from "@/pages/tokens"
 import LogsPage from "@/pages/logs"
-import ModelsPage from "@/pages/models"
-import RoutesPage from "@/pages/routes"
+import ModelManagementPage from "@/pages/model-management"
 import PlaygroundPage from "@/pages/playground"
 import RedemptionCodesPage from "@/pages/billing"
 import WalletPage from "@/pages/wallet"
@@ -44,8 +43,8 @@ function App() {
       <Route path="/redeem" element={<Navigate to="/wallet" replace />} />
       <Route element={<AdminRoute />}>
         <Route path="/providers" element={<ProvidersPage />} />
-        <Route path="/models" element={<ModelsPage />} />
-        <Route path="/routes" element={<RoutesPage />} />
+        <Route path="/models" element={<ModelManagementPage />} />
+        <Route path="/routes" element={<Navigate to="/models?tab=routes" replace />} />
         <Route path="/services" element={<ServicesPage />} />
         <Route path="/runtimes" element={<Navigate to="/services" replace />} />
         <Route path="/redemption-codes" element={<RedemptionCodesPage />} />

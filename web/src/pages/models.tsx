@@ -11,7 +11,8 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useToast } from "@/components/ui/toast"
 import { useI18n } from "@/lib/i18n"
-import { DataPagination, RefreshButton } from "@/components/data-list-controls"
+import { DataPagination } from "@/components/data-list-controls"
+import { ModelManagementHeader, type ModelManagementTab } from "@/components/model-management-header"
 import { PAGE_SIZE } from "@/lib/pagination"
 import { MODEL_TYPE_OPTIONS, isMediaType, mediaPriceLabel, mediaPricePayload, microToUSD, usdToMicro } from "@/lib/pricing"
 
@@ -314,7 +315,12 @@ const rowsToPricingRules = (rows: PricingRuleRow[], modelType?: string): string 
   })))
 }
 
-export default function ModelsPage() {
+interface ModelsPageProps {
+  activeTab: ModelManagementTab
+  onTabChange: (tab: ModelManagementTab) => void
+}
+
+export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) {
   const { t } = useI18n()
   const { toast } = useToast()
   const [models, setModels] = useState<ProviderModel[]>([])
@@ -512,13 +518,7 @@ export default function ModelsPage() {
   const visibleModels = filteredModels.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   return <div className="space-y-6">
-    <div className="flex items-end justify-between gap-4">
-      <div><h1 className="text-2xl font-bold tracking-tight">{t("Models")}</h1><p className="text-muted-foreground">{t("Configure concrete upstream models. Model routes add load balancing, failover, and caller pricing.")}</p></div>
-      <div className="flex items-center gap-2">
-        <RefreshButton loading={loading} onRefresh={load} />
-        <Button onClick={startCreate} disabled={!providers.length}><Plus className="mr-2 h-4 w-4" />{t("Add Model")}</Button>
-      </div>
-    </div>
+    <ModelManagementHeader activeTab={activeTab} loading={loading} createDisabled={!providers.length} onTabChange={onTabChange} onRefresh={load} onCreate={startCreate} />
     <div className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span className="rounded-md border bg-background px-2 py-1 font-medium text-foreground">{t("Provider credentials")}</span>

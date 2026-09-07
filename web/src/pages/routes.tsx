@@ -12,7 +12,8 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useToast } from "@/components/ui/toast"
 import { useI18n } from "@/lib/i18n"
-import { DataPagination, RefreshButton } from "@/components/data-list-controls"
+import { DataPagination } from "@/components/data-list-controls"
+import { ModelManagementHeader, type ModelManagementTab } from "@/components/model-management-header"
 import { PAGE_SIZE } from "@/lib/pagination"
 import { SellingRuleEditor } from "@/components/selling-rule-editor"
 import { defaultSellingRule, newSellingCharge, sellingRulesFromJSON, sellingRulesToJSON, validateSellingRules, type SellingRuleRow } from "@/lib/selling-rules"
@@ -69,7 +70,12 @@ const legacyFixedSellingRule = (route: ModelRoute): SellingRuleRow => {
   return { name: "", condition_logic: "all", conditions: [], charges }
 }
 
-export default function RoutesPage() {
+interface RoutesPageProps {
+  activeTab: ModelManagementTab
+  onTabChange: (tab: ModelManagementTab) => void
+}
+
+export default function RoutesPage({ activeTab, onTabChange }: RoutesPageProps) {
   const { t } = useI18n()
   const { toast } = useToast()
   const [routes, setRoutes] = useState<ModelRoute[]>([])
@@ -182,13 +188,7 @@ export default function RoutesPage() {
   const visibleRoutes = routes.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   return <div className="space-y-6">
-    <div className="flex items-end justify-between gap-4">
-      <div><h1 className="text-2xl font-bold tracking-tight">{t("Routes")}</h1><p className="text-muted-foreground">{t("Aggregate atomic models for load balancing, failover and selling prices. A route overrides the same-named model.")}</p></div>
-      <div className="flex items-center gap-2">
-        <RefreshButton loading={loading} onRefresh={load} />
-        <Button onClick={startCreate} disabled={!atomicModels.length}><Plus className="mr-2 h-4 w-4" />{t("Add Route")}</Button>
-      </div>
-    </div>
+    <ModelManagementHeader activeTab={activeTab} loading={loading} createDisabled={!atomicModels.length} onTabChange={onTabChange} onRefresh={load} onCreate={startCreate} />
     <div className="data-panel">
       <Table><TableHeader><TableRow><TableHead>{t("Name")}</TableHead><TableHead>{t("Price")} In / Out / 1M</TableHead><TableHead>{t("Models")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="w-24" /></TableRow></TableHeader>
       <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">{t("Loading routes…")}</TableCell></TableRow> : routes.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">{t("No routes yet. Add one to expose a public model.")}</TableCell></TableRow> : visibleRoutes.map(r => <TableRow key={r.id}>

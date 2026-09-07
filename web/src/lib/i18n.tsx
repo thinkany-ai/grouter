@@ -23,7 +23,7 @@ const zhCN: Record<string, string> = {
   "Your profile and access level.": "你的账户信息和访问权限。",
   "Administration": "管理", "Workspace": "工作区", "Overview": "概览", "Playground": "调试台",
   "API Keys": "API 密钥", "Logs": "日志", "Wallet": "钱包", "Providers": "服务商",
-  "Models": "模型", "Routes": "路由", "Services": "服务", "Service Routes": "服务路由", "Users": "用户", "User Groups": "用户组", "Redemption Codes": "兑换码",
+  "Models": "模型", "Routes": "路由", "Model Routes": "模型路由", "Services": "服务", "Service Routes": "服务路由", "Users": "用户", "User Groups": "用户组", "Redemption Codes": "兑换码",
   "Connect agent tools and cloud runtimes directly, then route across equivalent services.": "直接接入 Agent 工具与云端运行环境，并在同类服务之间配置路由。",
   "Add Service": "添加服务", "Add Service Route": "添加服务路由", "Edit Service": "编辑服务", "Edit Service Route": "编辑服务路由",
   "Service Type": "服务类型", "Implementation": "接口实现", "Address": "地址", "Configured": "已配置", "None": "无",
