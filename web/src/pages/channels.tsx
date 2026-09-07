@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import {
   type Provider,
   type CreateProviderRequest,
@@ -39,7 +39,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Combobox } from "@base-ui/react/combobox"
 import { useToast } from "@/components/ui/toast"
 import { useI18n } from "@/lib/i18n"
 import {
@@ -106,6 +105,138 @@ interface ProviderTypeOption {
 interface ProviderTypeGroup {
   value: string
   items: ProviderTypeOption[]
+}
+
+interface ProviderTypePickerProps {
+  groups: ProviderTypeGroup[]
+  value: ProviderTypeOption | null
+  onValueChange: (option: ProviderTypeOption) => void
+  searchPlaceholder: string
+  emptyLabel: string
+  openLabel: string
+}
+
+function ProviderTypePicker({
+  groups,
+  value,
+  onValueChange,
+  searchPlaceholder,
+  emptyLabel,
+  openLabel,
+}: ProviderTypePickerProps) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const rootRef = useRef<HTMLDivElement>(null)
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const filteredGroups = groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => item.label.toLocaleLowerCase().includes(normalizedQuery)),
+    }))
+    .filter((group) => group.items.length > 0)
+
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        setOpen(false)
+        setQuery("")
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown)
+    return () => document.removeEventListener("pointerdown", handlePointerDown)
+  }, [open])
+
+  const close = () => {
+    setOpen(false)
+    setQuery("")
+  }
+
+  return (
+    <div
+      ref={rootRef}
+      className="relative w-full"
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.preventDefault()
+          event.stopPropagation()
+          close()
+        }
+      }}
+    >
+      <button
+        id="type"
+        type="button"
+        aria-label={openLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((current) => !current)
+          setQuery("")
+        }}
+        className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-3 text-left text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:border-ring aria-expanded:ring-3 aria-expanded:ring-ring/50 dark:bg-input/30"
+      >
+        <span className="min-w-0 flex-1 truncate">{value?.label}</span>
+        <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+      </button>
+
+      {open && (
+        <div className="absolute top-full left-0 z-[70] mt-1 w-full isolate overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground opacity-100 shadow-xl">
+          <div className="relative border-b border-border bg-popover p-2">
+            <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              autoFocus
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault()
+                  rootRef.current?.querySelector<HTMLButtonElement>("[data-provider-option]")?.focus()
+                }
+              }}
+              placeholder={searchPlaceholder}
+              className="h-9 w-full rounded-md border border-input bg-background pr-3 pl-9 text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/40"
+            />
+          </div>
+
+          <div role="listbox" className="max-h-80 overflow-y-auto overscroll-contain bg-popover p-1">
+            {filteredGroups.length === 0 ? (
+              <div className="px-3 py-8 text-center text-sm text-muted-foreground">{emptyLabel}</div>
+            ) : filteredGroups.map((group) => (
+              <div key={group.value} role="group" aria-label={group.value} className="pb-1 last:pb-0">
+                <div className="sticky top-0 z-10 flex h-8 items-center justify-between bg-popover px-2.5 text-xs font-medium text-muted-foreground">
+                  <span>{group.value}</span>
+                  <span className="tabular-nums text-[11px] text-muted-foreground/70">{group.items.length}</span>
+                </div>
+                {group.items.map((option) => {
+                  const selected = option.value === value?.value
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      data-provider-option
+                      onClick={() => {
+                        onValueChange(option)
+                        close()
+                      }}
+                      className="flex h-9 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent focus-visible:text-accent-foreground aria-selected:bg-accent"
+                    >
+                      <span className="flex size-4 shrink-0 items-center justify-center text-primary">
+                        {selected && <Check className="size-4" />}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 // Legacy types kept for existing rows but no longer offered in the picker
@@ -551,60 +682,14 @@ export default function ProvidersPage() {
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label htmlFor="type">{t("Provider Type")}</Label>
-                <Combobox.Root
-                  items={providerTypeGroups}
+                <ProviderTypePicker
+                  groups={providerTypeGroups}
                   value={selectedProviderType}
-                  onValueChange={(option: ProviderTypeOption | null) => option && selectProviderType(Number(option.value))}
-                >
-                  <Combobox.Trigger
-                    id="type"
-                    aria-label={t("Open provider types")}
-                    className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-3 text-left text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:border-ring data-popup-open:ring-3 data-popup-open:ring-ring/50 dark:bg-input/30"
-                  >
-                    <Combobox.Value />
-                    <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
-                  </Combobox.Trigger>
-                  <Combobox.Portal>
-                    <Combobox.Positioner sideOffset={4} align="start" className="isolate z-50 outline-none">
-                      <Combobox.Popup
-                        className="origin-(--transform-origin) overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
-                        style={{ width: "var(--anchor-width)", maxWidth: "var(--available-width)" }}
-                        aria-label={t("Provider Type")}
-                      >
-                        <div className="relative border-b bg-popover p-2">
-                          <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                          <Combobox.Input
-                            autoFocus
-                            placeholder={t("Search providers…")}
-                            className="h-9 w-full rounded-md border border-input bg-background pr-3 pl-9 text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/40"
-                          />
-                        </div>
-                        <Combobox.Empty className="px-3 py-8 text-center text-sm text-muted-foreground">{t("No providers found")}</Combobox.Empty>
-                        <Combobox.List
-                          className="overflow-y-auto overscroll-contain p-1 outline-none"
-                          style={{ maxHeight: "min(20rem, var(--available-height))" }}
-                        >
-                          {(group: ProviderTypeGroup) => (
-                            <Combobox.Group key={group.value} items={group.items} className="block pb-1 last:pb-0">
-                              <Combobox.GroupLabel className="sticky top-0 z-10 flex h-8 items-center justify-between bg-popover px-2.5 text-xs font-medium text-muted-foreground">
-                                <span>{group.value}</span>
-                                <span className="tabular-nums text-[11px] text-muted-foreground/70">{group.items.length}</span>
-                              </Combobox.GroupLabel>
-                              <Combobox.Collection>
-                                {(option: ProviderTypeOption) => (
-                                  <Combobox.Item key={option.value} value={option} className="flex h-9 w-full min-w-0 cursor-default items-center gap-2 rounded-md px-2 text-sm outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground">
-                                    <Combobox.ItemIndicator className="flex size-4 shrink-0 items-center justify-center text-primary"><Check className="size-4" /></Combobox.ItemIndicator>
-                                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                                  </Combobox.Item>
-                                )}
-                              </Combobox.Collection>
-                            </Combobox.Group>
-                          )}
-                        </Combobox.List>
-                      </Combobox.Popup>
-                    </Combobox.Positioner>
-                  </Combobox.Portal>
-                </Combobox.Root>
+                  onValueChange={(option) => selectProviderType(Number(option.value))}
+                  searchPlaceholder={t("Search providers…")}
+                  emptyLabel={t("No providers found")}
+                  openLabel={t("Open provider types")}
+                />
               </div>
 
               <div className="grid gap-2">
