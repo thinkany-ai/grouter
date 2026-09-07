@@ -280,9 +280,9 @@ func ProviderTypeName(t int) string {
 	case ProviderTypeDeepSeek:
 		return "DeepSeek"
 	case ProviderTypeMiniMax:
-		return "MiniMax Token Plan"
+		return "MiniMax"
 	case ProviderTypeGLM:
-		return "GLM Coding Plan"
+		return "Z.AI"
 	case ProviderTypeKie:
 		return "Kie"
 	case ProviderTypeAPIMart:
