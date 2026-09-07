@@ -78,21 +78,12 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   12: { label: "APIMart", name: "apimart", api_type: "other", base_url: "https://api.apimart.ai", test_model: "gpt-image-2", test_model_type: "image" },
   13: { label: "Replicate", name: "replicate", api_type: "other", base_url: "https://api.replicate.com", test_model: "google/veo-3-fast", test_model_type: "video" },
   14: { label: "ElevenLabs", name: "elevenlabs", api_type: "other", base_url: "https://api.elevenlabs.io", test_model: "eleven_multilingual_v2", test_model_type: "audio" },
-  15: { label: "Tavily", name: "tavily", api_type: "other", base_url: "https://api.tavily.com", test_model: "search", test_model_type: "search" },
-  16: { label: "Exa", name: "exa", api_type: "other", base_url: "https://api.exa.ai", test_model: "search", test_model_type: "search" },
-  17: { label: "SearXNG", name: "searxng", api_type: "other", base_url: "", test_model: "search", test_model_type: "search" },
-  18: { label: "Browserbase", name: "browserbase", api_type: "other", base_url: "https://api.browserbase.com", test_model: "browser", test_model_type: "browser" },
-  19: { label: "E2B", name: "e2b", api_type: "other", base_url: "https://api.e2b.app", test_model: "base", test_model_type: "sandbox" },
-  20: { label: "Cloudflare Sandbox", name: "cloudflare-sandbox", api_type: "other", base_url: "", test_model: "", test_model_type: "sandbox" },
-  21: { label: "BoxLite Server", name: "boxlite", api_type: "other", base_url: "", test_model: "alpine:latest", test_model_type: "sandbox" },
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
 const PROVIDER_TYPE_GROUPS = [
   { label: "Language models", types: [1, 2, 6, 8, 9, 10] },
   { label: "Media generation", types: [7, 11, 12, 13, 14] },
-  { label: "Web tools", types: [15, 16, 17] },
-  { label: "Cloud environments", types: [18, 19, 20, 21] },
   { label: "Custom integrations", types: [5] },
 ] as const
 const TYPE_ORDER: number[] = PROVIDER_TYPE_GROUPS.flatMap((group) => [...group.types])
@@ -254,12 +245,7 @@ const TEST_MODEL_TYPES = [
   { value: "video", label: "Video generation" },
   { value: "audio", label: "Audio generation" },
   { value: "music", label: "Music generation" },
-  { value: "search", label: "Web search" },
-  { value: "fetch", label: "Web fetch" },
-  { value: "browser", label: "Browser automation" },
 ]
-
-const isSandboxProvider = (type: number) => type === 19 || type === 20 || type === 21
 
 const API_TYPE_OPTIONS = [
   { value: "anthropic", label: "Anthropic Messages" },
@@ -292,13 +278,6 @@ const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, ty
       ? `${base}/v1/predictions`
       : `${base}/v1/models/${testModel.replace(/^\/+/, "") || "{model}"}/predictions`
   }
-  if (type === 15) return `${base}/${modelType === "fetch" ? "extract" : "search"}`
-  if (type === 16) return `${base}/${modelType === "fetch" ? "contents" : "search"}`
-  if (type === 17) return `${base}/search?format=json`
-  if (type === 18) return `${base}/v1/sessions`
-  if (type === 19) return `${base}/sandboxes`
-  if (type === 20) return `${base}/v1/sandbox`
-  if (type === 21) return `${base.replace(/\/v1$/, "")}/v1/boxes`
   switch (apiType) {
     case "anthropic":
       return `${base}/v1/messages`
@@ -534,11 +513,11 @@ export default function ProvidersPage() {
   const handleTest = async () => {
     setTestResults(null)
     const testModel = form.test_model.trim()
-    if (!testModel && !isSandboxProvider(form.type)) {
+    if (!testModel) {
       setTestError(t("Enter a model to test"))
       return
     }
-    if (form.type !== 17 && !form.key && !editingChannel) {
+    if (!form.key && !editingChannel) {
       setTestError(t("Key is required to test"))
       return
     }
@@ -553,7 +532,7 @@ export default function ProvidersPage() {
         provider_id: editingChannel?.id,
         base_url: form.base_url || undefined,
         models: testModel ? [testModel] : [],
-        model_type: isSandboxProvider(form.type) ? "sandbox" : form.test_model_type,
+        model_type: form.test_model_type,
       })
       setTestResults(result)
     } catch (err) {
@@ -573,7 +552,7 @@ export default function ProvidersPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t("Providers")}</h1>
           <p className="text-muted-foreground">
-            {t("Manage upstream API providers and their configurations.")}
+            {t("Manage credentials and endpoints for upstream model providers.")}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -700,7 +679,6 @@ export default function ProvidersPage() {
                     setForm((f) => ({ ...f, api_type: String(v) }))
                   }
                   items={API_TYPE_OPTIONS}
-                  disabled={isSandboxProvider(form.type)}
                 >
                   <SelectTrigger id="api_type" className="w-full">
                     <SelectValue />
@@ -758,7 +736,7 @@ export default function ProvidersPage() {
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="key">{t("API Key")} {form.type === 17 && <span className="font-normal text-muted-foreground">({t("optional")})</span>}</Label>
+              <Label htmlFor="key">{t("API Key")}</Label>
               <Input
                 id="key"
                 type="password"
@@ -769,14 +747,14 @@ export default function ProvidersPage() {
                 placeholder={
                   editingChannel
                     ? t("Leave empty to keep current")
-                    : form.type === 17 ? t("Optional bearer token") : "sk-xxx..."
+                    : "sk-xxx..."
                 }
               />
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="test_model">{isSandboxProvider(form.type) ? t("Sandbox template / image") : t("Test model")}</Label>
-              <div className={isSandboxProvider(form.type) ? "grid" : "grid grid-cols-[1fr_180px] gap-2"}>
+              <Label htmlFor="test_model">{t("Test model")}</Label>
+              <div className="grid grid-cols-[1fr_180px] gap-2">
                 <Input
                   id="test_model"
                   value={form.test_model}
@@ -785,7 +763,7 @@ export default function ProvidersPage() {
                   }
                   placeholder={PROVIDER_PRESETS[form.type]?.test_model || "gpt-5.6-sol"}
                 />
-                {!isSandboxProvider(form.type) && <Select
+                <Select
                   value={form.test_model_type}
                   onValueChange={(v) => setForm((f) => ({ ...f, test_model_type: String(v) }))}
                   items={TEST_MODEL_TYPES.map((o) => ({ value: o.value, label: t(o.label) }))}
@@ -800,10 +778,10 @@ export default function ProvidersPage() {
                       </SelectItem>
                     ))}
                   </SelectContent>
-                </Select>}
+                </Select>
               </div>
               <p className="text-xs text-muted-foreground">
-                {isSandboxProvider(form.type) ? t("Creates a 60-second cloud sandbox and releases it immediately. The test may incur a small provider charge.") : t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost; video tests only queue a job and never render a clip.")}
+                {t("Sends one minimal request in the selected API format to verify the key and base URL. Image generation tests produce one real image and may incur upstream cost; video tests only queue a job and never render a clip.")}
               </p>
               <p className="text-xs text-muted-foreground">
                 {t("Test endpoint:")} <span className="break-all font-mono">{testEndpointFor(form.base_url, form.api_type, form.test_model, Number(form.type), form.test_model_type)}</span>

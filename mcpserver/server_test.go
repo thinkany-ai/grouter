@@ -46,6 +46,8 @@ func TestServerPublishesCompactToolSet(t *testing.T) {
 
 	want := map[string]bool{
 		"grouter_list_models":         true,
+		"grouter_list_services":       true,
+		"grouter_service_call":        true,
 		"grouter_chat":                true,
 		"grouter_generate_image":      true,
 		"grouter_generate_video":      true,
@@ -242,6 +244,47 @@ func TestWebToolsDelegateToNativeEndpoints(t *testing.T) {
 	}
 	if urls, ok := requests["/api/v1/web/fetch"]["urls"].([]any); !ok || len(urls) != 1 {
 		t.Fatalf("fetch request = %#v", requests["/api/v1/web/fetch"])
+	}
+}
+
+func TestServiceCallPreservesUpstreamMCPContent(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/services/research/tools/call" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if request["tool"] != "lookup" {
+			t.Fatalf("request = %#v", request)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content":           []map[string]any{{"type": "text", "text": "upstream result"}},
+			"structuredContent": map[string]any{"ok": true},
+		})
+	}))
+	defer backend.Close()
+
+	server, err := NewServer(backend.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := connectTestServer(t, server)
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "grouter_service_call", Arguments: map[string]any{
+			"service": "research", "tool": "lookup", "arguments": map[string]any{"q": "gRouter"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || len(result.Content) != 1 {
+		t.Fatalf("service result = %#v", result)
+	}
+	content, ok := result.Content[0].(*mcp.TextContent)
+	if !ok || content.Text != "upstream result" {
+		t.Fatalf("service content = %#v", result.Content)
 	}
 }
 
@@ -450,7 +493,7 @@ func TestStreamableHTTPSupportsLegacyInitializeAndToolList(t *testing.T) {
 	if err := json.NewDecoder(list.Body).Decode(&response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Result.Tools) != 23 {
+	if len(response.Result.Tools) != 25 {
 		t.Fatalf("tools = %d", len(response.Result.Tools))
 	}
 }

@@ -638,6 +638,9 @@ func ListModels(c *gin.Context) {
 	models := []gin.H{}
 	seen := map[string]bool{}
 	add := func(name, displayName, modelType string) {
+		if modelType != "" && !model.IsGenerationModelType(modelType) {
+			return
+		}
 		if name == "" || seen[name] || !modelAllowed(c, name) {
 			return
 		}
@@ -659,7 +662,7 @@ func ListModels(c *gin.Context) {
 	}
 
 	for _, r := range routes {
-		if r.Status != 1 {
+		if r.Status != 1 || !model.IsGenerationModelType(r.ModelType) {
 			continue
 		}
 		if routeHasUsableMember(&r) {

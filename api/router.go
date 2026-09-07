@@ -45,6 +45,16 @@ func SetupRouter() *gin.Engine {
 		admin.POST("/routes", CreateRoute)
 		admin.PUT("/routes/:id", UpdateRoute)
 		admin.DELETE("/routes/:id", DeleteRoute)
+		admin.GET("/services", ListServices)
+		admin.GET("/services/:id", GetService)
+		admin.POST("/services", CreateService)
+		admin.PUT("/services/:id", UpdateService)
+		admin.DELETE("/services/:id", DeleteService)
+		admin.GET("/service-routes", ListServiceRoutes)
+		admin.GET("/service-routes/:id", GetServiceRoute)
+		admin.POST("/service-routes", CreateServiceRoute)
+		admin.PUT("/service-routes/:id", UpdateServiceRoute)
+		admin.DELETE("/service-routes/:id", DeleteServiceRoute)
 		admin.GET("/redemption-codes", ListRedemptionCodes)
 		admin.POST("/redemption-codes", CreateRedemptionCode)
 		admin.GET("/settings/storage", GetStorageSettings)
@@ -94,8 +104,10 @@ func SetupRouter() *gin.Engine {
 		// endpoints so they share routing, allow-lists, billing and logs.
 		v1.POST("/web/search", relay.WebSearch)
 		v1.POST("/web/fetch", relay.WebFetch)
+		v1.POST("/services/:name/tools/call", relay.CallMCPService)
+		v1.GET("/services", relay.ListServices)
 		// Sandboxes are cloud-only stateful runtimes. Routing and failover happen
-		// at creation, then the session remains pinned to one provider.
+		// at creation, then the session remains pinned to one service.
 		v1.POST("/sandbox/sessions", relay.CreateSandbox)
 		v1.GET("/sandbox/sessions/:id", relay.GetSandbox)
 		v1.POST("/sandbox/sessions/:id/exec", relay.ExecSandbox)
@@ -105,7 +117,7 @@ func SetupRouter() *gin.Engine {
 		v1.POST("/sandbox/sessions/:id/processes", relay.ManageSandboxProcess)
 		v1.POST("/sandbox/sessions/:id/ports", relay.ExposeSandboxPort)
 		v1.DELETE("/sandbox/sessions/:id", relay.CloseSandbox)
-		// Cloud browser sessions are stateful resources. Provider selection and
+		// Cloud browser sessions are stateful resources. Service selection and
 		// failover happen at creation; all later operations stay pinned to the
 		// selected remote session.
 		v1.POST("/browser/sessions", relay.CreateBrowserSession)

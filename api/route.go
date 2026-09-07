@@ -41,7 +41,7 @@ func (r *RouteRequest) normalizedModelType() (string, bool) {
 	if r.ModelType == "" {
 		return model.ModelTypeChat, true
 	}
-	return r.ModelType, model.IsValidModelType(r.ModelType)
+	return r.ModelType, model.IsGenerationModelType(r.ModelType)
 }
 
 func (r *RouteRequest) buildMembers() []model.ModelRouteMember {
@@ -90,7 +90,13 @@ func ListRoutes(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": routes})
+	filtered := make([]model.ModelRoute, 0, len(routes))
+	for _, route := range routes {
+		if model.IsGenerationModelType(route.ModelType) {
+			filtered = append(filtered, route)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": filtered})
 }
 
 func GetRoute(c *gin.Context) {

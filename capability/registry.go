@@ -3,7 +3,7 @@
 // stable capability IDs instead of maintaining model-name lists.
 package capability
 
-const ManifestVersion = "1.0"
+const ManifestVersion = "1.1"
 
 type Endpoint struct {
 	Method string `json:"method"`
@@ -67,6 +67,12 @@ var definitions = []Definition{
 		Description: "Fetch clean content from one or more web pages through a routed extraction provider.",
 		Endpoint:    Endpoint{Method: "POST", Path: "/web/fetch"},
 		MCPTool:     "grouter_web_fetch",
+	},
+	{
+		ID: "service.call", ModelType: "mcp",
+		Description: "Call a tool on a directly configured or routed MCP service.",
+		Endpoint:    Endpoint{Method: "POST", Path: "/services/{name}/tools/call"},
+		MCPTool:     "grouter_service_call",
 	},
 	{
 		ID: "sandbox.create", ModelType: "sandbox",

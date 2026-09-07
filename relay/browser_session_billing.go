@@ -14,9 +14,20 @@ import (
 // Editing or deleting the model/route after creation must not break a live,
 // already-pinned cloud session.
 func browserSessionProvider(session *model.BrowserSession) (*model.Provider, CloudBrowserProvider, error) {
-	providerConfig, err := model.GetProviderByID(session.ProviderID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load browser session provider: %w", err)
+	var providerConfig *model.Provider
+	if session.ServiceID > 0 {
+		service, err := model.GetServiceByID(session.ServiceID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load browser session service: %w", err)
+		}
+		value := serviceProvider(service)
+		providerConfig = &value
+	} else {
+		var err error
+		providerConfig, err = model.GetProviderByID(session.ProviderID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load browser session provider: %w", err)
+		}
 	}
 	provider, ok := GetProvider(providerConfig).(CloudBrowserProvider)
 	if !ok {

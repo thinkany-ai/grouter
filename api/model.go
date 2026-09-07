@@ -43,7 +43,7 @@ func (r *ProviderModelRequest) normalizedModelType() (string, bool) {
 	if r.ModelType == "" {
 		return model.ModelTypeChat, true
 	}
-	return r.ModelType, model.IsValidModelType(r.ModelType)
+	return r.ModelType, model.IsGenerationModelType(r.ModelType)
 }
 
 func (r *ProviderModelRequest) normalizedBillingMode(modelType string) (string, bool) {
@@ -107,7 +107,13 @@ func ListProviderModels(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": models})
+	filtered := make([]model.ProviderModel, 0, len(models))
+	for _, item := range models {
+		if model.IsGenerationModelType(item.ModelType) {
+			filtered = append(filtered, item)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": filtered})
 }
 
 func CreateProviderModel(c *gin.Context) {

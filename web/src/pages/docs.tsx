@@ -638,24 +638,24 @@ data: {"type":"message_stop"}`} />
           ]} />
         </Section>
 
-        <Section id="search" method="POST" path={`${baseURL}/web/search`} title={t("Web search")} description={t("Search through the configured web-search route. Providers at the same priority are weighted; failures continue through the remaining providers and fallback tiers.")}>
+        <Section id="search" method="POST" path={`${baseURL}/web/search`} title={t("Web search")} description={t("Search through the configured web-search service route. Services at the same priority are weighted; failures continue through the remaining services and fallback tiers.")}>
           <ParamTable title={t("Request parameters")} rows={searchRequestParams} />
           <CodeBlock code={`curl ${baseURL}/web/search \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "query": "latest gRouter release", "mode": "deep", "max_results": 5 }'`} />
         </Section>
 
-        <Section id="fetch" method="POST" path={`${baseURL}/web/fetch`} title={t("Web fetch")} description={t("Extract clean page content through the configured web-fetch route. Tavily and Exa are supported fetch providers.")}>
+        <Section id="fetch" method="POST" path={`${baseURL}/web/fetch`} title={t("Web fetch")} description={t("Extract clean page content through the configured web-fetch service route. Tavily and Exa are supported implementations.")}>
           <ParamTable title={t("Request parameters")} rows={fetchRequestParams} />
           <CodeBlock code={`curl ${baseURL}/web/fetch \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "urls": ["https://example.com/docs"], "format": "markdown" }'`} />
         </Section>
 
         <Section id="sandbox" method="POST" path={`${baseURL}/sandbox/sessions`} title={t("Cloud sandbox")} description={t("Run code and manipulate files entirely in configured cloud sandboxes. E2B is called directly; Cloudflare uses its deployed Sandbox Bridge; BoxLite must be a remote REST server.")}>
-          <CodeBlock label={t("Configure")} code={`1. Add an E2B, Cloudflare Sandbox, or BoxLite Server provider.\n2. Open Models and add a sandbox model with an optional template/image and provider cost.\n3. Open Routes, add sandbox-default, and attach one or more sandbox models.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
+          <CodeBlock label={t("Configure")} code={`1. Open Services and add an E2B, Cloudflare Sandbox, or BoxLite service.\n2. Open Service Routes and add sandbox-default.\n3. Attach one or more sandbox services and set priority/weight.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
           <CodeBlock code={`SESSION=$(curl -s ${baseURL}/sandbox/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"sandbox-default","timeout_seconds":900}')\n\n# Use the returned id with /exec, /files, /processes and /ports,\n# then DELETE /sandbox/sessions/{id} to release it.`} />
           <EndpointTable title={t("Sandbox session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/sandbox/sessions"))} />
         </Section>
 
-        <Section id="browser" method="POST" path={`${baseURL}/browser/sessions`} title={t("Browser automation")} description={t("Run stateful browser automation entirely on configured cloud providers. Session creation is load-balanced, then navigation and actions stay pinned to the selected provider until close or timeout.")}>
-          <CodeBlock label={t("Configure")} code={`1. Add a Browserbase provider with https://api.browserbase.com.\n2. Open Models and add a browser model; its optional upstream model can hold the project ID.\n3. Open Routes, add browser-default, and attach one or more browser models.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
+        <Section id="browser" method="POST" path={`${baseURL}/browser/sessions`} title={t("Browser automation")} description={t("Run stateful browser automation entirely on configured cloud services. Session creation is load-balanced, then navigation and actions stay pinned to the selected service until close or timeout.")}>
+          <CodeBlock label={t("Configure")} code={`1. Open Services and add a Browserbase service.\n2. Open Service Routes and add browser-default.\n3. Attach one or more browser services and set priority/weight.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
           <CodeBlock code={`SESSION=$(curl -s ${baseURL}/browser/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"browser-default","timeout_seconds":600,"viewport":{"width":1440,"height":900}}')\n\n# Use the returned id with /navigate, /observe, /actions and /screenshots,\n# then DELETE /browser/sessions/{id} to release the cloud browser.`} />
           <EndpointTable title={t("Browser session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/browser/sessions"))} />
         </Section>

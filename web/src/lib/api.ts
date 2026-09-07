@@ -4,7 +4,7 @@ export interface Provider {
   id: number
   name: string
   display_name: string
-  type: number // includes built-ins such as OpenAI, fal.ai, Tavily, Exa and SearXNG
+  type: number // built-in model provider type, such as OpenAI or fal.ai
   api_type: string // "openai" or "anthropic"
   base_url: string
   models: string[] // ["display_name:model_id"] or ["model_id"]
@@ -250,7 +250,7 @@ export interface ProviderModel {
   display_name: string // optional human-friendly label
   upstream_model: string
   edit_upstream_model: string // optional image-to-image / image-to-video / audio-to-audio model id (e.g. fal's ".../edit")
-  model_type: string // includes search, fetch, sandbox, and browser services
+  model_type: string // "chat", "image", "video", "audio" or "music"
   input_price_micro_usd_per_m: number
   output_price_micro_usd_per_m: number
   cached_input_price_micro_usd_per_m: number
@@ -333,6 +333,56 @@ export interface RouteRequest {
   markup_bps: number
   status?: number
   members: RouteMemberRequest[]
+}
+
+export type ServiceType = "mcp" | "web" | "sandbox" | "browser"
+
+export interface Service {
+  id: number
+  name: string
+  service_type: ServiceType
+  adapter: string
+  base_url: string
+  status: number
+  has_key: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ServiceRequest {
+  name: string
+  service_type: ServiceType
+  adapter: string
+  base_url: string
+  key?: string
+  status?: number
+}
+
+export interface ServiceRouteMember {
+  id: number
+  service_route_id: number
+  service_id: number
+  service: Service
+  priority: number
+  weight: number
+  status: number
+}
+
+export interface ServiceRoute {
+  id: number
+  name: string
+  service_type: ServiceType
+  status: number
+  members: ServiceRouteMember[]
+  created_at: string
+  updated_at: string
+}
+
+export interface ServiceRouteRequest {
+  name: string
+  service_type: ServiceType
+  status?: number
+  members: Array<{ service_id: number; priority: number; weight: number; status?: number }>
 }
 
 export interface ListLogsResponse {
@@ -508,6 +558,46 @@ export async function updateProviderModel(id: number, req: ProviderModelRequest)
 
 export async function deleteProviderModel(id: number): Promise<void> {
   return apiFetch<void>(`/api/models/${id}`, { method: "DELETE" })
+}
+
+// Services and service routes
+
+export async function listServices(): Promise<Service[]> {
+  const res = await apiFetch<{ data: Service[] }>("/api/services")
+  return res.data ?? []
+}
+
+export async function createService(req: ServiceRequest): Promise<Service> {
+  const res = await apiFetch<{ data: Service }>("/api/services", { method: "POST", body: JSON.stringify(req) })
+  return res.data
+}
+
+export async function updateService(id: number, req: ServiceRequest): Promise<Service> {
+  const res = await apiFetch<{ data: Service }>(`/api/services/${id}`, { method: "PUT", body: JSON.stringify(req) })
+  return res.data
+}
+
+export async function deleteService(id: number): Promise<void> {
+  await apiFetch(`/api/services/${id}`, { method: "DELETE" })
+}
+
+export async function listServiceRoutes(): Promise<ServiceRoute[]> {
+  const res = await apiFetch<{ data: ServiceRoute[] }>("/api/service-routes")
+  return res.data ?? []
+}
+
+export async function createServiceRoute(req: ServiceRouteRequest): Promise<ServiceRoute> {
+  const res = await apiFetch<{ data: ServiceRoute }>("/api/service-routes", { method: "POST", body: JSON.stringify(req) })
+  return res.data
+}
+
+export async function updateServiceRoute(id: number, req: ServiceRouteRequest): Promise<ServiceRoute> {
+  const res = await apiFetch<{ data: ServiceRoute }>(`/api/service-routes/${id}`, { method: "PUT", body: JSON.stringify(req) })
+  return res.data
+}
+
+export async function deleteServiceRoute(id: number): Promise<void> {
+  await apiFetch(`/api/service-routes/${id}`, { method: "DELETE" })
 }
 
 // API Keys

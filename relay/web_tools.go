@@ -143,7 +143,7 @@ func WebSearch(c *gin.Context) {
 		return
 	}
 
-	route, err := resolveRoute(req.Model)
+	route, err := resolveServiceModelRoute(req.Model, model.ServiceTypeWeb, model.ModelTypeSearch)
 	if err != nil || routeType(route) != model.ModelTypeSearch || len(route.Members) == 0 {
 		webToolError(c, http.StatusNotFound, fmt.Errorf("no available search provider for model: %s", req.Model), "invalid_request_error")
 		return
@@ -202,7 +202,7 @@ func WebFetch(c *gin.Context) {
 		return
 	}
 
-	route, err := resolveRoute(req.Model)
+	route, err := resolveServiceModelRoute(req.Model, model.ServiceTypeWeb, model.ModelTypeFetch)
 	if err != nil || routeType(route) != model.ModelTypeFetch || len(route.Members) == 0 {
 		webToolError(c, http.StatusNotFound, fmt.Errorf("no available fetch provider for model: %s", req.Model), "invalid_request_error")
 		return

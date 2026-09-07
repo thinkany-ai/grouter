@@ -14,14 +14,16 @@ const (
 	SandboxSessionExpired = "expired"
 )
 
-// SandboxSession pins a caller-visible session to a concrete provider. The
-// provider access secret is encrypted at rest and is never serialized.
+// SandboxSession pins a caller-visible session to one concrete cloud service.
+// The upstream access secret is encrypted at rest and is never serialized.
 type SandboxSession struct {
 	ID                string     `json:"id" gorm:"primaryKey;size:64"`
 	UserID            int        `json:"-" gorm:"index;not null"`
 	ApiKeyID          int        `json:"-" gorm:"index;not null"`
 	ApiKeyName        string     `json:"-" gorm:"size:128"`
 	RouteName         string     `json:"model" gorm:"size:255;not null"`
+	ServiceID         int        `json:"-" gorm:"index"`
+	ServiceName       string     `json:"service" gorm:"size:255"`
 	ProviderModelID   int        `json:"-" gorm:"index"`
 	ProviderModelName string     `json:"provider_model" gorm:"size:255"`
 	ProviderID        int        `json:"-" gorm:"index;not null"`

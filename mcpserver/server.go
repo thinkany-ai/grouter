@@ -4,6 +4,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -19,7 +20,17 @@ const Version = "1.0.0"
 var schemaCache mcp.SchemaCache
 
 type ListModelsInput struct {
-	Type string `json:"type,omitempty" jsonschema:"Optional service type: chat, image, video, audio, music, search, fetch, sandbox, or browser."`
+	Type string `json:"type,omitempty" jsonschema:"Optional model type: chat, image, video, audio, or music."`
+}
+
+type ServiceCallInput struct {
+	Service   string         `json:"service" jsonschema:"Configured MCP service or service-route name."`
+	Tool      string         `json:"tool" jsonschema:"Tool name exposed by the upstream MCP server."`
+	Arguments map[string]any `json:"arguments,omitempty" jsonschema:"Arguments passed to the upstream MCP tool."`
+}
+
+type ListServicesInput struct {
+	Type string `json:"type,omitempty" jsonschema:"Optional service type: mcp, web, sandbox, or browser."`
 }
 
 type WebSearchInput struct {
@@ -229,7 +240,7 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 		Version:     Version,
 		Description: "Route models, web tools, cloud sandboxes, and cloud browser automation through gRouter.",
 	}, &mcp.ServerOptions{
-		Instructions: "Use grouter_list_models for every routed service, including search, fetch, sandbox, and browser types. These tools have conventional default routes. Use sandbox tools for code execution and files, and browser tools for webpage interaction. Always close sandbox and browser sessions when work is complete. Generation tools default to asynchronous execution; poll their task with grouter_get_generation until completed or failed.",
+		Instructions: "Use grouter_list_models to discover generation models and grouter_list_services to discover MCP, web, sandbox, and browser services/routes. Search, fetch, sandbox, and browser tools have conventional default route names. Use grouter_service_call for tools exposed by a configured upstream MCP server. Always close sandbox and browser sessions when work is complete. Generation tools default to asynchronous execution; poll their task with grouter_get_generation until completed or failed.",
 		SchemaCache:  &schemaCache,
 	})
 
@@ -252,6 +263,41 @@ func NewServer(baseURL, apiKey string) (*mcp.Server, error) {
 			return nil, nil, err
 		}
 		return nil, filterModels(result, input.Type), nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_service_call", Title: "Call routed MCP service",
+		Description: "Call a tool on a configured MCP server or MCP service route. gRouter load-balances and fails over between route members.",
+		Annotations: generate,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ServiceCallInput) (*mcp.CallToolResult, any, error) {
+		payload := map[string]any{"tool": input.Tool, "arguments": input.Arguments}
+		path := "/services/" + url.PathEscape(input.Service) + "/tools/call"
+		result, err := api.DoJSON(ctx, http.MethodPost, path, payload)
+		if err != nil {
+			return nil, nil, err
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			return nil, nil, err
+		}
+		var forwarded mcp.CallToolResult
+		if err := json.Unmarshal(encoded, &forwarded); err != nil {
+			return nil, nil, err
+		}
+		return &forwarded, nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "grouter_list_services", Title: "List gRouter services",
+		Description: "List configured service and service-route names without exposing their remote addresses or credentials.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ListServicesInput) (*mcp.CallToolResult, any, error) {
+		path := "/services"
+		if input.Type != "" {
+			path += "?type=" + url.QueryEscape(input.Type)
+		}
+		result, err := api.DoJSON(ctx, http.MethodGet, path, nil)
+		return nil, result, err
 	})
 
 	mcp.AddTool(server, &mcp.Tool{

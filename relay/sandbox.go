@@ -76,12 +76,12 @@ func CreateSandbox(c *gin.Context) {
 		rejectModelAccess(c, req.Model)
 		return
 	}
-	route, err := model.ResolveEnabledRoute(req.Model)
+	route, err := resolveServiceModelRoute(req.Model, model.ServiceTypeSandbox, model.ModelTypeSandbox)
 	if err == nil && routeType(route) != model.ModelTypeSandbox {
 		err = fmt.Errorf("model %s is not a sandbox", req.Model)
 	}
 	if err != nil || len(route.Members) == 0 {
-		sandboxError(c, http.StatusNotFound, fmt.Errorf("no available sandbox provider for model: %s", req.Model), "invalid_request_error")
+		sandboxError(c, http.StatusNotFound, fmt.Errorf("no available sandbox service for route: %s", req.Model), "invalid_request_error")
 		return
 	}
 
@@ -123,10 +123,16 @@ func CreateSandbox(c *gin.Context) {
 		}
 		apiKeyID, _ := c.Get("token_id")
 		apiKeyName, _ := c.Get("token_name")
+		serviceID := atomicServiceID(&atomic)
+		providerID, providerModelID := provider.ID, atomic.ID
+		if serviceID > 0 {
+			providerID, providerModelID = 0, 0
+		}
 		session := &model.SandboxSession{
 			ID: id, UserID: c.GetInt("user_id"), ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
-			RouteName: req.Model, ProviderModelID: atomic.ID, ProviderModelName: atomic.Name,
-			ProviderID: provider.ID, ProviderName: provider.Name, UpstreamModel: variant.UpstreamModel,
+			RouteName: req.Model, ProviderModelID: providerModelID, ProviderModelName: atomic.Name,
+			ProviderID: providerID, ProviderName: provider.Name, UpstreamModel: variant.UpstreamModel,
+			ServiceID: serviceID, ServiceName: provider.Name,
 			Workspace: workspace, UpstreamSessionID: upstream.ID, UpstreamSecret: upstream.Secret,
 			Status: model.SandboxSessionActive, ExpiresAt: expiresAt,
 			MarkupBPS: route.MarkupBPS, UseMarkup: selling == nil,
@@ -452,9 +458,9 @@ func loadSandboxRuntime(c *gin.Context, requireActive bool) (*model.SandboxSessi
 		sandboxError(c, http.StatusNotFound, fmt.Errorf("sandbox session not found"), "invalid_request_error")
 		return nil, nil, nil, false
 	}
-	provider, err := model.GetProviderByID(session.ProviderID)
+	provider, err := sandboxSessionProvider(session)
 	if err != nil {
-		sandboxError(c, http.StatusInternalServerError, fmt.Errorf("sandbox provider no longer exists"), "server_error")
+		sandboxError(c, http.StatusInternalServerError, err, "server_error")
 		return nil, nil, nil, false
 	}
 	adapter, ok := GetSandboxProvider(provider)
@@ -471,6 +477,22 @@ func loadSandboxRuntime(c *gin.Context, requireActive bool) (*model.SandboxSessi
 		return nil, nil, nil, false
 	}
 	return session, adapter, provider, true
+}
+
+func sandboxSessionProvider(session *model.SandboxSession) (*model.Provider, error) {
+	if session.ServiceID > 0 {
+		service, err := model.GetServiceByID(session.ServiceID)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox service no longer exists")
+		}
+		provider := serviceProvider(service)
+		return &provider, nil
+	}
+	provider, err := model.GetProviderByID(session.ProviderID)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox provider no longer exists")
+	}
+	return provider, nil
 }
 
 func orderedModelMembers(members []model.ModelRouteMember) []model.ModelRouteMember {
@@ -620,7 +642,7 @@ func StartSandboxSessionSweeper() {
 			}
 			for index := range sessions {
 				session := &sessions[index]
-				provider, err := model.GetProviderByID(session.ProviderID)
+				provider, err := sandboxSessionProvider(session)
 				if err != nil {
 					continue
 				}

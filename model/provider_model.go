@@ -44,6 +44,16 @@ func IsValidModelType(t string) bool {
 	return false
 }
 
+// IsGenerationModelType is the model-side catalog boundary. Tool and runtime
+// constants remain valid only so older rows can be migrated into services.
+func IsGenerationModelType(t string) bool {
+	switch t {
+	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic:
+		return true
+	}
+	return false
+}
+
 func IsValidBillingMode(mode string) bool {
 	switch mode {
 	case BillingModeMedia, BillingModeInputCharacters, BillingModeProviderCredits:

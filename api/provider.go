@@ -15,9 +15,11 @@ func ListProviders(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	safe := make([]model.SafeProvider, len(providers))
-	for i, p := range providers {
-		safe[i] = p.Safe()
+	safe := make([]model.SafeProvider, 0, len(providers))
+	for i := range providers {
+		if model.IsModelProviderType(providers[i].Type) {
+			safe = append(safe, providers[i].Safe())
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"data": safe})
 }
@@ -56,6 +58,10 @@ func CreateProvider(c *gin.Context) {
 	var req CreateProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if !model.IsModelProviderType(req.Type) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "service endpoints must be configured in the Services tab"})
 		return
 	}
 	if req.Type != model.ProviderTypeSearXNG && strings.TrimSpace(req.Key) == "" {
@@ -145,6 +151,10 @@ func UpdateProvider(c *gin.Context) {
 	}
 	if req.Type != nil {
 		p.Type = *req.Type
+	}
+	if !model.IsModelProviderType(p.Type) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "service endpoints must be configured in the Services tab"})
+		return
 	}
 	if req.APIType != nil {
 		p.APIType = *req.APIType

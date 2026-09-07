@@ -64,7 +64,7 @@ type BrowserScreenshotRequest struct {
 }
 
 // CreateBrowserSession routes once across the configured cloud browser
-// providers, creates a Browserbase session, and pins the public session id to
+// services, creates a Browserbase session, and pins the public session id to
 // the successful route member.
 func CreateBrowserSession(c *gin.Context) {
 	start := time.Now()
@@ -82,9 +82,9 @@ func CreateBrowserSession(c *gin.Context) {
 		rejectModelAccess(c, req.Model)
 		return
 	}
-	route, err := resolveRoute(req.Model)
+	route, err := resolveServiceModelRoute(req.Model, model.ServiceTypeBrowser, model.ModelTypeBrowser)
 	if err != nil || routeType(route) != model.ModelTypeBrowser || len(route.Members) == 0 {
-		browserError(c, http.StatusNotFound, fmt.Errorf("no available cloud browser provider for model: %s", req.Model), "invalid_request_error")
+		browserError(c, http.StatusNotFound, fmt.Errorf("no available cloud browser service for route: %s", req.Model), "invalid_request_error")
 		return
 	}
 
@@ -129,10 +129,16 @@ func CreateBrowserSession(c *gin.Context) {
 		}
 		apiKeyID, _ := c.Get("token_id")
 		apiKeyName, _ := c.Get("token_name")
+		serviceID := atomicServiceID(&atomic)
+		providerID, providerModelID := providerConfig.ID, atomic.ID
+		if serviceID > 0 {
+			providerID, providerModelID = 0, 0
+		}
 		session := &model.BrowserSession{
 			ID: id, UserID: c.GetInt("user_id"), ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
-			Model: req.Model, RouteName: realRouteName(route), ProviderModelID: atomic.ID,
-			ProviderID: providerConfig.ID, ProviderName: providerConfig.Name,
+			Model: req.Model, RouteName: realRouteName(route), ProviderModelID: providerModelID,
+			ProviderID: providerID, ProviderName: providerConfig.Name,
+			ServiceID: serviceID, ServiceName: providerConfig.Name,
 			UpstreamModel:     variant.UpstreamModel,
 			UpstreamSessionID: upstream.ID, Status: model.BrowserSessionActive, ExpiresAt: expiresAt,
 			MarkupBPS: route.MarkupBPS, UseMarkup: selling == nil,

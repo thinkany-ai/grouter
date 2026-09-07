@@ -34,6 +34,12 @@ const (
 	ProviderTypeBoxLite     = 21
 )
 
+// IsModelProviderType reports whether a legacy provider kind belongs in the
+// model catalog. Types 15+ are retained only for migrating older service data.
+func IsModelProviderType(providerType int) bool {
+	return providerType >= ProviderTypeOpenAI && providerType <= ProviderTypeElevenLabs
+}
+
 // API types (wire protocol)
 const (
 	APITypeOpenAI      = "openai"

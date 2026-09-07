@@ -5,8 +5,9 @@ gRouter is a self-hosted AI gateway and control plane. It provides one OpenAI-co
 ## Features
 
 - Unified chat, image, video, audio and music generation endpoints, routed web search/page fetch, and stateful cloud browser tools
-- OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, Tavily, Exa, SearXNG, Browserbase, and custom providers
-- Weighted and priority-based model routing with provider failover
+- Model providers for OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, and custom APIs
+- Direct services for MCP servers, Tavily, Exa, SearXNG, Browserbase, E2B, Cloudflare Sandbox, and BoxLite
+- Weighted and priority-based routing with failover for both models and services
 - Multi-tenant username/password authentication
 - Per-user API keys, logs, wallet balances, and transaction history
 - User groups with public-model allow-lists and selling-price multipliers
@@ -160,39 +161,33 @@ agents normally only pass a query or URL list. Tool definitions are supplied by 
 
 To configure web tools in the dashboard:
 
-1. Add one or more Tavily, Exa, or SearXNG providers. SearXNG requires its
-   self-hosted base URL and may omit the API key.
-2. Add a `search` atomic model for each search provider and a `fetch` atomic
-   model for each extraction provider. Tavily and Exa support both; SearXNG
-   supports search only. Use `search`/`extract` for Tavily and
-   `search`/`contents` for Exa as the provider model names.
-3. Create `web-search` and `web-fetch` routes and attach those atomic models.
-   Members at the same priority are selected by weight; lower priorities are
+1. Open **Services** and add one or more Tavily, Exa, or SearXNG services.
+   SearXNG requires its self-hosted address and may omit the API key.
+2. Open **Service Routes** and create `web-search` and `web-fetch` routes.
+   Attach the corresponding services. Tavily and Exa support both operations;
+   SearXNG supports search only.
+3. Members at the same priority are selected by weight; lower priorities are
    failover tiers.
 
 To configure cloud browser tools:
 
-1. Add a Browserbase provider with its API key. The default base URL is
-   `https://api.browserbase.com`.
-2. Open **Models** and add a `browser` model for the Browserbase provider.
-   The upstream model is optional; set it to a project ID when the key has
-   multiple projects, or use `params.project_id`.
-3. Open **Routes**, create `browser-default`, and attach one or more browser models.
-   Provider selection, priority failover, and weighted balancing happen when a
-   session is created. A session then stays pinned to the selected provider.
+1. Open **Services** and add a Browserbase service with its API key. The
+   default address is `https://api.browserbase.com`.
+2. Open **Service Routes**, create `browser-default`, and attach one or more
+   browser services. Priority failover and weighted balancing happen when a
+   session is created. A session then stays pinned to the selected service.
 
 To configure cloud sandbox tools:
 
-1. Add one or more E2B, Cloudflare Sandbox, or BoxLite Server providers.
+1. Open **Services** and add one or more E2B, Cloudflare Sandbox, or BoxLite
+   services.
    Cloudflare requires the URL of a deployed official Sandbox Bridge. BoxLite
    requires a remotely deployed REST server; gRouter never embeds BoxLite or
    starts a local microVM.
-2. Open **Models** and add a `sandbox` model for each provider. The upstream
-   model is optional: use it for an E2B template ID or BoxLite OCI image; the
-   Cloudflare Bridge image is selected at bridge deployment time. Provider
-   costs use the same per-request/per-second pricing rules as other models.
-3. Open **Routes**, create `sandbox-default`, and attach the sandbox models.
-   Priority is the failover tier, and weight balances models within one tier.
+2. Open **Service Routes**, create `sandbox-default`, and attach the sandbox
+   services. Priority is the failover tier, and weight balances services within
+   one tier. Provider-specific template or image values can be passed in the
+   sandbox create request's `params`.
 
 Agents then use a portable cloud lifecycle:
 
@@ -269,6 +264,8 @@ Available model endpoints:
 | --- | --- | --- |
 | `GET` | `/api/v1/models` | List available public models. |
 | `GET` | `/api/v1/capabilities` | Discover stable REST, MCP, CLI, and skill capabilities. |
+| `GET` | `/api/v1/services` | List enabled services and service routes without exposing addresses or credentials. |
+| `POST` | `/api/v1/services/{name}/tools/call` | Call a tool through a direct or routed MCP service. |
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
 | `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
 | `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
@@ -283,15 +280,15 @@ Available model endpoints:
 | `GET` | `/api/v1/music/generations/{id}` | Poll a music job. Same collection, `DELETE` and `/content` routes as audio. |
 | `POST` | `/api/v1/web/search` | Routed web search. `model` defaults to `web-search`; accepts `query`, `max_results`, `mode`, domain/date filters, and `params`. |
 | `POST` | `/api/v1/web/fetch` | Routed page extraction. `model` defaults to `web-fetch`; accepts `urls`, `format`, `mode`, `max_characters`, and `params`. |
-| `POST` | `/api/v1/sandbox/sessions` | Create a routed cloud sandbox. `model` defaults to `sandbox-default`; accepts timeout and provider params. |
+| `POST` | `/api/v1/sandbox/sessions` | Create a routed cloud sandbox. `model` defaults to `sandbox-default`; accepts timeout and service params. |
 | `GET` | `/api/v1/sandbox/sessions/{id}` | Read the caller-owned sandbox status. |
 | `POST` | `/api/v1/sandbox/sessions/{id}/exec` | Execute a command in the pinned cloud sandbox, optionally in the background. |
 | `GET`, `PUT` | `/api/v1/sandbox/sessions/{id}/files` | Read or write a UTF-8/base64 file. |
 | `POST` | `/api/v1/sandbox/sessions/{id}/files/list` | List one cloud sandbox directory. |
 | `POST` | `/api/v1/sandbox/sessions/{id}/processes` | Check, stop, or read logs from a background process. |
-| `POST` | `/api/v1/sandbox/sessions/{id}/ports` | Create a provider-managed public tunnel to a sandbox port. |
-| `DELETE` | `/api/v1/sandbox/sessions/{id}` | Release the sandbox and finalize request-plus-duration billing. |
-| `POST` | `/api/v1/browser/sessions` | Create a routed cloud browser session. `model` defaults to `browser-default`; accepts timeout, viewport, region, proxies, and provider params. |
+| `POST` | `/api/v1/sandbox/sessions/{id}/ports` | Create a service-managed public tunnel to a sandbox port. |
+| `DELETE` | `/api/v1/sandbox/sessions/{id}` | Release the sandbox session. |
+| `POST` | `/api/v1/browser/sessions` | Create a routed cloud browser session. `model` defaults to `browser-default`; accepts timeout, viewport, region, proxies, and service params. |
 | `GET` | `/api/v1/browser/sessions/{id}` | Read the caller-owned cloud browser session status and current page metadata. |
 | `POST` | `/api/v1/browser/sessions/{id}/navigate` | Navigate to a public HTTP(S) URL. |
 | `POST` | `/api/v1/browser/sessions/{id}/observe` | Return visible text and interactive elements with short-lived refs. |
@@ -328,7 +325,7 @@ of a queued task that later fails. A matched variant must also have at least one
 applicable charge; otherwise it is rejected before the provider call. An
 explicitly matched zero-rate charge remains valid for intentionally free use.
 
-The rule system is identical for chat, image, video, audio, music, search, fetch, sandbox, and browser models;
+The rule system is shared by chat, image, video, audio, and music models;
 `mode` is only a compatibility match field, never a routing requirement. For
 video, the gateway derives reference-to-video when any `reference_*_urls`
 field is non-empty, image-to-video when `first_image_url` is present, and text-to-video

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Outlet, NavLink, useNavigate } from "react-router"
 import { useAuth } from "@/lib/auth"
-import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, UserRoundCog, LayoutDashboard, BookOpen } from "lucide-react"
+import { Radio, Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, Route, SquareTerminal, TicketPercent, WalletCards, Users, UserRoundCog, LayoutDashboard, BookOpen, Blocks } from "lucide-react"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -73,6 +73,10 @@ export function Layout() {
             <NavLink to="/routes" className={navItemClass} title="Routes">
               <Route className="size-4 shrink-0" />
               {!collapsed && t("Routes")}
+            </NavLink>
+            <NavLink to="/services" className={navItemClass} title={t("Services")}>
+              <Blocks className="size-4 shrink-0" />
+              {!collapsed && t("Services")}
             </NavLink>
             <NavLink to="/users" className={navItemClass} title="Users">
               <Users className="size-4 shrink-0" />

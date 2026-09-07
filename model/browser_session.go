@@ -14,8 +14,8 @@ const (
 )
 
 // BrowserSession binds a caller-facing session id to one concrete cloud
-// browser provider. Provider routing happens only when the session is created;
-// every later operation stays on this row's provider and upstream session.
+// browser service. Service routing happens only when the session is created;
+// every later operation stays on this row's service and upstream session.
 // Connection URLs are intentionally not persisted because they carry
 // credentials and can be recovered from Browserbase using UpstreamSessionID.
 type BrowserSession struct {
@@ -25,6 +25,8 @@ type BrowserSession struct {
 	ApiKeyName        string     `json:"-" gorm:"size:128"`
 	Model             string     `json:"model" gorm:"size:255;not null"`
 	RouteName         string     `json:"-" gorm:"size:255"`
+	ServiceID         int        `json:"-" gorm:"index"`
+	ServiceName       string     `json:"-" gorm:"size:255"`
 	ProviderModelID   int        `json:"-" gorm:"index"`
 	ProviderID        int        `json:"-" gorm:"index;not null"`
 	ProviderName      string     `json:"provider" gorm:"size:128"`
