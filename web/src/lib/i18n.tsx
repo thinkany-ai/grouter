@@ -48,6 +48,7 @@ const zhCN: Record<string, string> = {
   "Service added": "服务已添加", "Service updated": "服务已更新", "Service route added": "服务路由已添加", "Service route updated": "服务路由已更新",
   "Delete Service": "删除服务", "Delete Service Route": "删除服务路由", "Delete service {name}? It will also be removed from service routes.": "确定删除服务 {name}？它也会从服务路由中移除。", "Delete service route {name}?": "确定删除服务路由 {name}？",
   "Configure concrete upstream models. Model routes add load balancing, failover, and caller pricing.": "配置具体的上游模型；模型路由负责负载均衡、故障转移和调用方计费。",
+  "Configure model providers, upstream models, and routes for load balancing, failover, and caller pricing.": "配置模型服务商、上游模型和模型路由，实现负载均衡、故障转移和调用方计费。",
   "No models yet. Add a model to make it available directly or through routes.": "还没有模型。添加后可直接调用，也可加入模型路由。",
   "Manage credentials and endpoints for upstream model providers.": "管理上游模型服务商的凭证和接口地址。",
   "Search through the configured web-search service route. Services at the same priority are weighted; failures continue through the remaining services and fallback tiers.": "通过已配置的 web-search 服务路由执行搜索。同优先级服务按权重分配；调用失败时会继续尝试其余服务及后备层级。",

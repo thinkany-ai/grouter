@@ -22,7 +22,7 @@ export default function LoginPage() {
     setLoading(true)
     try {
       const user = await login(username, password)
-      navigate(user.is_admin ? "/providers" : "/overview", { replace: true })
+      navigate(user.is_admin ? "/models?tab=providers" : "/overview", { replace: true })
     } catch (err) { setError(err instanceof Error ? err.message : "Authentication failed. Please try again.") }
     finally { setLoading(false) }
   }

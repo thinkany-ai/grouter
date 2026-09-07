@@ -3,7 +3,6 @@ import { AuthProvider, useAuth } from "@/lib/auth"
 import { ToastProvider, Toaster } from "@/components/ui/toast"
 import { Layout } from "@/components/layout"
 import LoginPage from "@/pages/login"
-import ProvidersPage from "@/pages/channels"
 import ApiKeysPage from "@/pages/tokens"
 import LogsPage from "@/pages/logs"
 import ModelManagementPage from "@/pages/model-management"
@@ -25,7 +24,7 @@ function HomeRedirect() {
   const { user, loading } = useAuth()
   if (loading) return null
   if (!user) return <Navigate to="/login" replace />
-  return <Navigate to={user.is_admin ? "/providers" : "/overview"} replace />
+  return <Navigate to={user.is_admin ? "/models?tab=providers" : "/overview"} replace />
 }
 
 function App() {
@@ -42,7 +41,7 @@ function App() {
       <Route path="/billing" element={<Navigate to="/wallet" replace />} />
       <Route path="/redeem" element={<Navigate to="/wallet" replace />} />
       <Route element={<AdminRoute />}>
-        <Route path="/providers" element={<ProvidersPage />} />
+        <Route path="/providers" element={<Navigate to="/models?tab=providers" replace />} />
         <Route path="/models" element={<ModelManagementPage />} />
         <Route path="/routes" element={<Navigate to="/models?tab=routes" replace />} />
         <Route path="/services" element={<ServicesPage />} />

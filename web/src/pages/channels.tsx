@@ -30,7 +30,8 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
-import { DataPagination, RefreshButton } from "@/components/data-list-controls"
+import { DataPagination } from "@/components/data-list-controls"
+import { ModelManagementHeader, type ModelManagementTab } from "@/components/model-management-header"
 import { PAGE_SIZE } from "@/lib/pagination"
 import {
   Select,
@@ -42,7 +43,6 @@ import {
 import { useToast } from "@/components/ui/toast"
 import { useI18n } from "@/lib/i18n"
 import {
-  Plus,
   Pencil,
   Trash2,
   FlaskConical,
@@ -311,7 +311,12 @@ const emptyForm: ChannelFormState = {
   test_model_type: "chat",
 }
 
-export default function ProvidersPage() {
+interface ProvidersPageProps {
+  activeTab: ModelManagementTab
+  onTabChange: (tab: ModelManagementTab) => void
+}
+
+export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageProps) {
   const { toast } = useToast()
   const { t } = useI18n()
   const [channels, setChannels] = useState<Provider[]>([])
@@ -548,21 +553,7 @@ export default function ProvidersPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t("Providers")}</h1>
-          <p className="text-muted-foreground">
-            {t("Manage credentials and endpoints for upstream model providers.")}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <RefreshButton loading={loading} onRefresh={fetchChannels} />
-          <Button onClick={openCreateDialog}>
-            <Plus className="mr-2 h-4 w-4" />
-            {t("Add Provider")}
-          </Button>
-        </div>
-      </div>
+      <ModelManagementHeader activeTab={activeTab} loading={loading} onTabChange={onTabChange} onRefresh={fetchChannels} onCreate={openCreateDialog} />
 
       <div className="data-panel"><Table>
           <TableHeader>
