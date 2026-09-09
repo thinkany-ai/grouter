@@ -566,7 +566,6 @@ const zhCN: Record<string, string> = {
   "Inspect or stop a background process.": "检查或停止后台进程。", "Expose a sandbox service through a provider tunnel.": "通过服务商隧道暴露沙箱服务。", "Release the cloud sandbox and finalize billing.": "释放云沙箱并完成计费。",
   "Run code and manipulate files entirely in configured cloud sandboxes. E2B is called directly; Cloudflare uses its deployed Sandbox Bridge; BoxLite must be a remote REST server.": "完全在已配置的云沙箱中运行代码和操作文件。E2B 直接调用；Cloudflare 使用已部署的 Sandbox Bridge；BoxLite 必须使用远程 REST Server。",
   "All services": "全部服务", "Generation": "生成模型", "Agent tools": "Agent 工具", "Stateful sessions": "有状态会话",
-  "Provider credentials": "服务商凭证", "Model capability": "模型能力", "Route policy": "路由策略",
   "No services in this category. Add a model to make it available directly or through routes.": "此分类暂无服务。添加模型后即可直接调用或加入路由。",
   "Name, provider and upstream model are required for this type": "名称和服务商为必填项；此类型还必须填写上游模型",
   "Every request variant needs an upstream model when required, at least one charge, and valid conditions": "每个请求变体都需要有效条件、至少一个计费项，并在该类型要求时填写上游模型",

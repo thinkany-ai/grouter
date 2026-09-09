@@ -519,15 +519,6 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
 
   return <div className="space-y-6">
     <ModelManagementHeader activeTab={activeTab} loading={loading} createDisabled={!providers.length} onTabChange={onTabChange} onRefresh={load} onCreate={startCreate} />
-    <div className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="rounded-md border bg-background px-2 py-1 font-medium text-foreground">{t("Provider credentials")}</span>
-        <span>→</span>
-        <span className="rounded-md border bg-background px-2 py-1 font-medium text-foreground">{t("Model capability")}</span>
-        <span>→</span>
-        <span className="rounded-md border bg-background px-2 py-1 font-medium text-foreground">{t("Route policy")}</span>
-      </div>
-    </div>
     <div className="data-panel">
       <Table><TableHeader><TableRow><TableHead>{t("Name")}</TableHead><TableHead>{t("Provider cost")}</TableHead><TableHead>{t("Provider")} / {t("Upstream")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="w-32" /></TableRow></TableHeader>
       <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">{t("Loading models…")}</TableCell></TableRow> : filteredModels.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">{t("No models yet. Add a model to make it available directly or through routes.")}</TableCell></TableRow> : visibleModels.map(m => <TableRow key={m.id}>
