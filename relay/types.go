@@ -204,6 +204,7 @@ type ImageResult struct {
 	Pricing        *resolvedPricing
 	SellingPricing *resolvedPricing
 	UpstreamModel  string // exact request-variant endpoint that served the request
+	LossRouted     bool   // served by a member priced above the selling price
 }
 
 // Seconds is the internal numeric representation of the public duration
@@ -385,6 +386,7 @@ type VideoResult struct {
 	Pricing        *resolvedPricing
 	SellingPricing *resolvedPricing
 	UpstreamModel  string // exact mode-specific endpoint that served the request
+	LossRouted     bool   // served by a member priced above the selling price
 }
 
 // MediaRequest is the request shape of the gateway's audio and music
@@ -492,6 +494,7 @@ type MediaResult struct {
 	CreditsEstimated bool
 	Pricing          *resolvedPricing
 	SellingPricing   *resolvedPricing
+	LossRouted       bool // served by a member priced above the selling price
 
 	// Inline carries generated audio the upstream answered with as bytes
 	// rather than a hosted URL — ElevenLabs replies this way on every

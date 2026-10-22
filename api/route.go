@@ -33,6 +33,7 @@ type RouteRequest struct {
 	MusicPriceMicroUSDPerSecond  int64                `json:"music_price_micro_usd_per_second"`
 	PricingRules                 string               `json:"pricing_rules"`
 	MarkupBPS                    int                  `json:"markup_bps"`
+	BlockLossRouting             bool                 `json:"block_loss_routing"`
 	Status                       *int                 `json:"status"`
 	Members                      []RouteMemberRequest `json:"members"`
 }
@@ -152,6 +153,7 @@ func CreateRoute(c *gin.Context) {
 		MusicPriceMicroUSDPerSecond:  req.MusicPriceMicroUSDPerSecond,
 		PricingRules:                 req.PricingRules,
 		MarkupBPS:                    normalizedMarkupBPS(req.MarkupBPS),
+		BlockLossRouting:             req.BlockLossRouting,
 		Status:                       status,
 	}
 	if err := model.SaveModelRoute(route, req.buildMembers()); err != nil {
@@ -210,6 +212,7 @@ func UpdateRoute(c *gin.Context) {
 	route.MusicPriceMicroUSDPerSecond = req.MusicPriceMicroUSDPerSecond
 	route.PricingRules = req.PricingRules
 	route.MarkupBPS = normalizedMarkupBPS(req.MarkupBPS)
+	route.BlockLossRouting = req.BlockLossRouting
 	if req.Status != nil {
 		route.Status = *req.Status
 	}
@@ -224,6 +227,32 @@ func UpdateRoute(c *gin.Context) {
 	}
 	route, _ = model.GetModelRouteByID(id)
 	c.JSON(http.StatusOK, gin.H{"data": route})
+}
+
+// SetRouteStatus enables or disables a route from the list switch without
+// resubmitting its members and prices.
+func SetRouteStatus(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	var req struct {
+		Status *int `json:"status" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || (*req.Status != 0 && *req.Status != 1) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be 0 or 1"})
+		return
+	}
+	if _, err := model.GetModelRouteByID(id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "route not found"})
+		return
+	}
+	if err := model.SetModelRouteStatus(id, *req.Status); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "updated"})
 }
 
 func normalizedMarkupBPS(markup int) int {

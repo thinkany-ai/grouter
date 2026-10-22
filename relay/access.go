@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/grouter/grouter/model"
 )
 
 func modelAllowed(c *gin.Context, name string) bool {
@@ -15,7 +16,7 @@ func modelAllowed(c *gin.Context, name string) bool {
 		return false
 	}
 	models, ok := allowed.(map[string]bool)
-	return ok && models[name]
+	return ok && model.AllowListPermits(models, name)
 }
 
 func rejectModelAccess(c *gin.Context, name string) {

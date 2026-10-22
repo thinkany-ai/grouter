@@ -12,8 +12,8 @@ export const SELLING_CHARGE_UNIT_OPTIONS: { value: ChargeUnit; label: string; su
   { value: "output", label: "Per generated output", suffix: "/ output" },
   { value: "second", label: "Per output second", suffix: "/ second" },
   { value: "input_tokens", label: "Input tokens", suffix: "/ 1M tokens" },
-  { value: "cached_input_tokens", label: "Cached input tokens", suffix: "/ 1M tokens" },
   { value: "output_tokens", label: "Output tokens", suffix: "/ 1M tokens" },
+  { value: "cached_input_tokens", label: "Cached input tokens", suffix: "/ 1M tokens" },
   { value: "input_characters", label: "Input characters", suffix: "/ 1K chars" },
   { value: "provider_credits", label: "Provider credits", suffix: "/ 1K credits" },
   { value: "parameter_items", label: "Parameter array items", suffix: "/ item" },
@@ -34,10 +34,6 @@ export const SELLING_CONDITION_PATHS: Record<string, string[]> = {
   video: ["first_image_url", "last_image_url", "reference_image_urls", "reference_audio_urls", "reference_video_urls", "resolution", "aspect_ratio", "duration", "quality", "generate_audio", "params.variant"],
   audio: ["audio", "voice", "duration", "response_format", "params.variant"],
   music: ["audio", "lyrics", "instrumental", "duration", "params.variant"],
-  search: ["mode", "topic", "time_range", "start_date", "end_date", "include_domains", "exclude_domains", "language", "country", "safe_search", "include_content", "max_results", "params.variant"],
-  fetch: ["mode", "format", "max_characters", "urls", "url_count", "params.variant"],
-  sandbox: ["operation", "timeout_seconds", "params.template", "params.image", "params.region", "params.variant"],
-  browser: ["operation", "timeout_seconds", "region", "viewport_width", "viewport_height", "proxies", "params.project_id", "params.variant"],
 }
 
 const RATE_FIELDS: Partial<Record<ChargeUnit, string>> = {
@@ -46,10 +42,26 @@ const RATE_FIELDS: Partial<Record<ChargeUnit, string>> = {
   input_characters: "input_characters_micro_usd_per_k", provider_credits: "provider_credits_micro_usd_per_k",
 }
 
-export const newSellingCharge = (unit: ChargeUnit, price = "0"): SellingChargeRow => ({ unit, price, condition_logic: "all", conditions: [], parameter_path: "", included_units: "0" })
+export const newSellingCharge = (unit: ChargeUnit, price = ""): SellingChargeRow => ({ unit, price, condition_logic: "all", conditions: [], parameter_path: "", included_units: "0" })
+
+// A blank price means "not configured": the charge is not saved, which is
+// distinct from an explicit 0. A missing cache-read charge bills cache hits at
+// the input rate; a missing charge of any other unit bills nothing for it.
+export const blankCharge = (charge: { price: string }) => charge.price.trim() === ""
+
+// withCacheReadRow gives each token-priced rule saved without a cache-read
+// charge a blank one after its output charge, so editing exposes the field.
+// Blank charges are not saved, so an untouched row changes nothing.
+export const withCacheReadRow = <C extends { unit: string; conditions: unknown[] }, R extends { charges: C[] }>(rules: R[], blank: () => C): R[] =>
+  rules.map(rule => {
+    if (!rule.charges.some(c => c.unit === "input_tokens") || rule.charges.some(c => c.unit === "cached_input_tokens")) return rule
+    const output = rule.charges.findIndex(c => c.unit === "output_tokens")
+    const at = output >= 0 ? output + 1 : rule.charges.length
+    return { ...rule, charges: [...rule.charges.slice(0, at), blank(), ...rule.charges.slice(at)] }
+  })
 
 export const defaultSellingCharges = (modelType: string): SellingChargeRow[] => {
-  if (modelType === "chat") return [newSellingCharge("input_tokens"), newSellingCharge("output_tokens")]
+  if (modelType === "chat") return [newSellingCharge("input_tokens"), newSellingCharge("output_tokens"), newSellingCharge("cached_input_tokens")]
   if (modelType === "image") return [newSellingCharge("output")]
   if (modelType === "video" || modelType === "audio" || modelType === "music") return [newSellingCharge("output"), newSellingCharge("second")]
   return [newSellingCharge("request")]
@@ -119,7 +131,7 @@ export const sellingRulesToJSON = (rows: SellingRuleRow[]): string => {
       operator: condition.operator,
       ...(sellingConditionNeedsValue(condition.operator) ? { value: parseTypedValue(condition.value) } : {}),
     })),
-    charges: row.charges.map(charge => ({
+    charges: row.charges.filter(charge => !blankCharge(charge)).map(charge => ({
       unit: charge.unit,
       rate_micro_usd: usdToMicro(charge.price),
       ...(charge.conditions.length > 0 && charge.condition_logic === "any" ? { condition_logic: "any" } : {}),
@@ -135,9 +147,9 @@ export const sellingRulesToJSON = (rows: SellingRuleRow[]): string => {
 
 export const validateSellingRules = (rules: SellingRuleRow[]): string | null => {
   const invalidCondition = (condition: SellingConditionRow) => !condition.key.trim() || (sellingConditionNeedsValue(condition.operator) && !condition.value.trim())
-  if (!rules.length || rules.some(rule => !rule.charges.length || rule.conditions.some(invalidCondition) || rule.charges.some(charge => charge.conditions.some(invalidCondition)))) return "Every selling-price rule needs at least one charge and valid conditions"
+  if (!rules.length || rules.some(rule => !rule.charges.some(charge => !blankCharge(charge)) || rule.conditions.some(invalidCondition) || rule.charges.some(charge => charge.conditions.some(invalidCondition)))) return "Every selling-price rule needs at least one charge and valid conditions"
   if (rules.some(rule => [...rule.conditions, ...rule.charges.flatMap(charge => charge.conditions)].some(condition => condition.operator === "in" && !Array.isArray(parseTypedValue(condition.value))))) return "The is-one-of operator requires a JSON array value"
-  if (rules.some(rule => rule.charges.some(charge => !Number.isFinite(Number(charge.price)) || Number(charge.price) < 0 || (charge.unit === "parameter_items" && (!charge.parameter_path.trim() || !Number.isInteger(Number(charge.included_units)) || Number(charge.included_units) < 0))))) return "Each charge needs a non-negative price; parameter array charges also need a path and non-negative free item count"
+  if (rules.some(rule => rule.charges.some(charge => !blankCharge(charge) && (!Number.isFinite(Number(charge.price)) || Number(charge.price) < 0 || (charge.unit === "parameter_items" && (!charge.parameter_path.trim() || !Number.isInteger(Number(charge.included_units)) || Number(charge.included_units) < 0)))))) return "Each charge needs a non-negative price; parameter array charges also need a path and non-negative free item count"
   const fallbackIndexes = rules.map((rule, index) => rule.conditions.length === 0 ? index : -1).filter(index => index >= 0)
   if (fallbackIndexes.length > 1 || (fallbackIndexes.length === 1 && fallbackIndexes[0] !== rules.length - 1)) return "The default pricing rule must be the only conditionless rule and appear last"
   return null

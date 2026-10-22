@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
-import { Plus, Pencil, Trash2, X, FlaskConical, Loader2, CheckCircle2, XCircle, AlertTriangle, Copy, Check, GitBranch, ChevronUp, ChevronDown, Waypoints } from "lucide-react"
-import { createProviderModel, deleteProviderModel, listProviderModels, listProviders, testProvider, updateProviderModel, type Provider, type ProviderModel, type ProviderModelRequest, type TestProviderResponse } from "@/lib/api"
+import { Plus, Pencil, Trash2, X, FlaskConical, Loader2, CheckCircle2, XCircle, AlertTriangle, Copy, Check, ArrowUpDown, ArrowUp, ArrowDown, ChevronUp, ChevronDown, Waypoints } from "lucide-react"
+import { createProviderModel, deleteProviderModel, listProviderModels, listProviders, qualifiedModelName, setProviderModelStatus, testProvider, testSavedProviderModel, updateProviderModel, type Provider, type ProviderModel, type ProviderModelRequest, type TestProviderResponse } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -12,9 +12,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/components/ui/toast"
 import { useI18n } from "@/lib/i18n"
 import { DataPagination } from "@/components/data-list-controls"
-import { ModelManagementHeader, type ModelManagementTab } from "@/components/model-management-header"
+import { ModelManagementHeader } from "@/components/model-management-header"
+import { SearchableSelect } from "@/components/searchable-select"
+import { ConnectivityStatus, SelectionCheckbox } from "@/components/connectivity"
+import { PriceSummary } from "@/components/price-summary"
+import { priceRanges, priceSortValue } from "@/lib/price-ranges"
+import { formatLatency, toggleInSet } from "@/lib/connectivity"
+import { blankCharge, withCacheReadRow } from "@/lib/selling-rules"
 import { PAGE_SIZE } from "@/lib/pagination"
-import { MODEL_TYPE_OPTIONS, isMediaType, mediaPriceLabel, mediaPricePayload, microToUSD, usdToMicro } from "@/lib/pricing"
+import { MODEL_TYPE_OPTIONS, mediaPricePayload, usdToMicro } from "@/lib/pricing"
 
 type ParamRow = { key: string; value: string }
 type ConditionOperator = "equals" | "not_equals" | "exists" | "not_exists" | "not_empty" | "in"
@@ -30,8 +36,8 @@ const CHARGE_UNIT_OPTIONS: { value: ChargeUnit; label: string; suffix: string }[
   { value: "output", label: "Per generated output", suffix: "/ output" },
   { value: "second", label: "Per output second", suffix: "/ second" },
   { value: "input_tokens", label: "Input tokens", suffix: "/ 1M tokens" },
-  { value: "cached_input_tokens", label: "Cached input tokens", suffix: "/ 1M tokens" },
   { value: "output_tokens", label: "Output tokens", suffix: "/ 1M tokens" },
+  { value: "cached_input_tokens", label: "Cached input tokens", suffix: "/ 1M tokens" },
   { value: "input_characters", label: "Input characters", suffix: "/ 1K chars" },
   { value: "provider_credits", label: "Provider credits", suffix: "/ 1K credits" },
   { value: "parameter_items", label: "Parameter array items", suffix: "/ item" },
@@ -53,10 +59,10 @@ const CONDITION_PATHS: Record<string, string[]> = {
 }
 type Form = { provider_id: string; name: string; display_name: string; model_type: string; pricingRules: PricingRuleRow[]; params: ParamRow[]; enabled: boolean }
 
-const newCharge = (unit: ChargeUnit, price = "0"): ChargeRow => ({ unit, price, condition_logic: "all", conditions: [], parameter_path: "", included_units: "0" })
+const newCharge = (unit: ChargeUnit, price = ""): ChargeRow => ({ unit, price, condition_logic: "all", conditions: [], parameter_path: "", included_units: "0" })
 const defaultCharges = (modelType: string): ChargeRow[] => {
   if (modelType === "chat") return [
-    newCharge("input_tokens"), newCharge("output_tokens"),
+    newCharge("input_tokens"), newCharge("output_tokens"), newCharge("cached_input_tokens"),
   ]
   if (modelType === "image") return [newCharge("output")]
   if (modelType === "video" || modelType === "audio" || modelType === "music") return [
@@ -144,7 +150,7 @@ const rulesFromLegacyModel = (m: ProviderModel): PricingRuleRow[] => {
   const charges: ChargeRow[] = []
   const add = (unit: ChargeUnit, micro: number, includeZero = false) => { if (micro !== 0 || includeZero) charges.push(newCharge(unit, String(micro / 1_000_000))) }
   if (m.model_type === "chat") {
-    add("input_tokens", m.input_price_micro_usd_per_m, true); add("cached_input_tokens", m.cached_input_price_micro_usd_per_m); add("output_tokens", m.output_price_micro_usd_per_m, true)
+    add("input_tokens", m.input_price_micro_usd_per_m, true); add("output_tokens", m.output_price_micro_usd_per_m, true); add("cached_input_tokens", m.cached_input_price_micro_usd_per_m)
   } else if (m.model_type === "image") {
     add("output", m.image_price_micro_usd, true); add("input_tokens", m.input_price_micro_usd_per_m); add("output_tokens", m.output_price_micro_usd_per_m)
   } else if (m.model_type === "audio" || m.model_type === "music") {
@@ -301,7 +307,7 @@ const rowsToPricingRules = (rows: PricingRuleRow[], modelType?: string): string 
     })),
     upstream_model: row.upstream_model.trim(),
     ...(row.params.some(param => param.key.trim()) ? { params: JSON.parse(rowsToParams(row.params)) as Record<string, unknown> } : {}),
-    charges: row.charges.map(charge => ({
+    charges: row.charges.filter(charge => !blankCharge(charge)).map(charge => ({
       unit: charge.unit,
       rate_micro_usd: usdToMicro(charge.price),
       ...(charge.conditions.length > 0 && charge.condition_logic === "any" ? { condition_logic: "any" } : {}),
@@ -315,12 +321,37 @@ const rowsToPricingRules = (rows: PricingRuleRow[], modelType?: string): string 
   })))
 }
 
-interface ModelsPageProps {
-  activeTab: ModelManagementTab
-  onTabChange: (tab: ModelManagementTab) => void
+// editableRules loads a model's rules for the form, exposing a blank
+// cache-read field on token-priced rules saved before it existed
+const editableRules = (m: ProviderModel) => withCacheReadRow(pricingRulesToRows(m.pricing_rules, m), () => newCharge("cached_input_tokens"))
+
+// costRanges spans each billing unit's cost across every variant rule.
+const costRanges = (m: ProviderModel) => priceRanges(pricingRulesToRows(m.pricing_rules, m))
+
+const costSortValue = (m: ProviderModel) => priceSortValue(costRanges(m), MODEL_TYPE_OPTIONS.findIndex(o => o.value === (m.model_type || "chat")))
+
+// CostSummary shows a model's provider costs; variants appear on hover with
+// their upstream endpoints.
+function CostSummary({ model: m }: { model: ProviderModel }) {
+  return <PriceSummary rules={pricingRulesToRows(m.pricing_rules, m)} modelType={m.model_type || "chat"} />
 }
 
-export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) {
+type SortKey = "name" | "type" | "cost" | "status" | "connectivity"
+type SortDirection = "asc" | "desc"
+
+// sortValue orders models ascending: by "provider/name", by type in tab
+// order, cheapest first (unpriced last), enabled first, and fastest passing test first with failures after;
+// null (never tested) always sorts last.
+function sortValue(m: ProviderModel, key: SortKey): string | number | null {
+  if (key === "name") return qualifiedModelName(m).toLowerCase()
+  if (key === "type") return MODEL_TYPE_OPTIONS.findIndex(o => o.value === (m.model_type || "chat"))
+  if (key === "status") return m.status === 1 ? 0 : 1
+  if (key === "cost") return costSortValue(m)
+  if (!m.last_test_at) return null
+  return m.last_test_ok ? m.last_test_latency_ms : Number.MAX_SAFE_INTEGER
+}
+
+export default function ModelsPage() {
   const { t } = useI18n()
   const { toast } = useToast()
   const [models, setModels] = useState<ProviderModel[]>([])
@@ -332,11 +363,18 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
   const [form, setForm] = useState<Form>(emptyForm)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [testingIds, setTestingIds] = useState<Set<number>>(new Set())
+  const [togglingIds, setTogglingIds] = useState<Set<number>>(new Set())
+  const [batchTesting, setBatchTesting] = useState(false)
+  const [sortKey, setSortKey] = useState<SortKey | null>(null)
+  const [sortDirection, setSortDirection] = useState<SortDirection>("asc")
   const [testResult, setTestResult] = useState<TestProviderResponse | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ProviderModel | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [copiedName, setCopiedName] = useState<string | null>(null)
-  const eligibleProviders = providers
+  const [typeFilter, setTypeFilter] = useState("all")
+  const eligibleProviders = [...providers].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
 
   const copyName = async (name: string) => {
     try {
@@ -364,7 +402,7 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
   }
   const startEdit = (m: ProviderModel) => {
     setEditing(m)
-    setForm({ provider_id: String(m.provider_id), name: m.name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: pricingRulesToRows(m.pricing_rules, m), params: paramsToRows(m.extra_params), enabled: m.status === 1 })
+    setForm({ provider_id: String(m.provider_id), name: m.name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: editableRules(m), params: paramsToRows(m.extra_params), enabled: m.status === 1 })
     setTestResult(null)
     setOpen(true)
   }
@@ -372,12 +410,12 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
     const baseName = `${m.name}-copy`
     let name = baseName
     let suffix = 2
-    while (models.some(model => model.name === name)) {
+    while (models.some(model => model.provider_id === m.provider_id && model.name === name)) {
       name = `${baseName}-${suffix}`
       suffix++
     }
     setEditing(null)
-    setForm({ provider_id: String(m.provider_id), name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: pricingRulesToRows(m.pricing_rules, m), params: paramsToRows(m.extra_params), enabled: m.status === 1 })
+    setForm({ provider_id: String(m.provider_id), name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: editableRules(m), params: paramsToRows(m.extra_params), enabled: m.status === 1 })
     setTestResult(null)
     setOpen(true)
   }
@@ -467,9 +505,9 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
   const save = async () => {
     if (!form.name.trim() || !form.provider_id || !configuredUpstream(form)) { toast({ title: t("Name, provider and upstream model are required for this type"), variant: "destructive" }); return }
     const invalidCondition = (condition: PricingConditionRow) => !condition.key.trim() || (conditionNeedsValue(condition.operator) && !condition.value.trim())
-    if (!form.pricingRules.length || form.pricingRules.some(rule => !rule.upstream_model.trim() || !rule.charges.length || rule.conditions.some(invalidCondition) || rule.charges.some(charge => charge.conditions.some(invalidCondition)))) { toast({ title: t("Every request variant needs an upstream model when required, at least one charge, and valid conditions"), variant: "destructive" }); return }
+    if (!form.pricingRules.length || form.pricingRules.some(rule => !rule.upstream_model.trim() || !rule.charges.some(charge => !blankCharge(charge)) || rule.conditions.some(invalidCondition) || rule.charges.some(charge => charge.conditions.some(invalidCondition)))) { toast({ title: t("Every request variant needs an upstream model when required, at least one charge, and valid conditions"), variant: "destructive" }); return }
     if (form.pricingRules.some(rule => [...rule.conditions, ...rule.charges.flatMap(charge => charge.conditions)].some(condition => condition.operator === "in" && !Array.isArray(parseTypedValue(condition.value))))) { toast({ title: t("The is-one-of operator requires a JSON array value"), variant: "destructive" }); return }
-    if (form.pricingRules.some(rule => rule.charges.some(charge => !Number.isFinite(Number(charge.price)) || Number(charge.price) < 0 || (charge.unit === "parameter_items" && (!charge.parameter_path.trim() || !Number.isInteger(Number(charge.included_units)) || Number(charge.included_units) < 0))))) { toast({ title: t("Each charge needs a non-negative price; parameter array charges also need a path and non-negative free item count"), variant: "destructive" }); return }
+    if (form.pricingRules.some(rule => rule.charges.some(charge => !blankCharge(charge) && (!Number.isFinite(Number(charge.price)) || Number(charge.price) < 0 || (charge.unit === "parameter_items" && (!charge.parameter_path.trim() || !Number.isInteger(Number(charge.included_units)) || Number(charge.included_units) < 0)))))) { toast({ title: t("Each charge needs a non-negative price; parameter array charges also need a path and non-negative free item count"), variant: "destructive" }); return }
     if (form.pricingRules.some(rule => {
       const keys = rule.params.map(param => param.key.trim()).filter(Boolean)
       return new Set(keys).size !== keys.length
@@ -488,6 +526,65 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
     catch (err) { toast({ title: t("Failed to delete model"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" }) }
     finally { setDeleting(false) }
   }
+  // Flip the switch immediately and roll back if the update fails
+  const handleToggleStatus = async (m: ProviderModel) => {
+    const status = m.status === 1 ? 0 : 1
+    const setStatus = (value: number) => setModels(list => list.map(item => item.id === m.id ? { ...item, status: value } : item))
+    setStatus(status)
+    setTogglingIds(ids => toggleInSet(ids, m.id, true))
+    try {
+      await setProviderModelStatus(m.id, status)
+      toast({ title: status === 1 ? t("Model enabled") : t("Model disabled") })
+    } catch (err) {
+      setStatus(m.status)
+      toast({ title: t("Failed to update status"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
+    } finally {
+      setTogglingIds(ids => toggleInSet(ids, m.id, false))
+    }
+  }
+
+  // runQuickTest tests one saved model and reports whether it passed. Batch
+  // runs pass silent and summarize in a single toast instead.
+  const runQuickTest = async (m: ProviderModel, silent = false): Promise<boolean> => {
+    const name = qualifiedModelName(m)
+    setTestingIds(ids => toggleInSet(ids, m.id, true))
+    try {
+      const { result, latency_ms, data } = await testSavedProviderModel(m.id)
+      setModels(list => list.map(item => item.id === m.id ? { ...item, ...data } : item))
+      if (!silent) {
+        toast(result.success
+          ? { title: t("{name} is reachable", { name }), description: `${formatLatency(latency_ms)}${result.warning ? ` · ${result.warning}` : ""}` }
+          : { title: t("{name} test failed", { name }), description: result.error, variant: "destructive" })
+      }
+      return result.success
+    } catch (err) {
+      if (!silent) toast({ title: t("{name} test failed", { name }), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
+      return false
+    } finally {
+      setTestingIds(ids => toggleInSet(ids, m.id, false))
+    }
+  }
+
+  // Tests the selected models, or selects and tests the current page when
+  // nothing is selected. All tests run in parallel.
+  const handleBatchTest = async () => {
+    let targets = models.filter(m => selectedIds.has(m.id))
+    if (targets.length === 0) {
+      targets = visibleModels
+      setSelectedIds(new Set(targets.map(m => m.id)))
+    }
+    if (targets.length === 0) return
+    setBatchTesting(true)
+    try {
+      const outcomes = await Promise.all(targets.map(m => runQuickTest(m, true)))
+      const passed = outcomes.filter(Boolean).length
+      const failed = outcomes.length - passed
+      toast({ title: t("Batch test finished"), description: t("{passed} passed, {failed} failed", { passed, failed }), variant: failed > 0 && passed === 0 ? "destructive" : undefined })
+    } finally {
+      setBatchTesting(false)
+    }
+  }
+
   const handleTest = async () => {
     const provider = providers.find(p => p.id === Number(form.provider_id))
     const upstream = configuredUpstream(form)
@@ -512,40 +609,71 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
     }
   }
 
-  const filteredModels = models
+  const types = MODEL_TYPE_OPTIONS.filter(option => models.some(m => (m.model_type || "chat") === option.value))
+  const toggleSort = (key: SortKey) => {
+    setPage(1)
+    if (sortKey === key) {
+      setSortDirection(current => current === "asc" ? "desc" : "asc")
+    } else {
+      setSortKey(key)
+      setSortDirection("asc")
+    }
+  }
+  const sortHeader = (key: SortKey, label: string) => <button type="button" className="inline-flex items-center gap-1.5 hover:text-foreground" onClick={() => toggleSort(key)}>
+    {t(label)} {sortKey !== key ? <ArrowUpDown className="h-3.5 w-3.5 opacity-45"/> : sortDirection === "desc" ? <ArrowDown className="h-3.5 w-3.5"/> : <ArrowUp className="h-3.5 w-3.5"/>}
+  </button>
+  const filteredModels = typeFilter === "all" ? models : models.filter(m => (m.model_type || "chat") === typeFilter)
+  const sortedModels = sortKey ? [...filteredModels].sort((a, b) => {
+    const aValue = sortValue(a, sortKey)
+    const bValue = sortValue(b, sortKey)
+    if (aValue === null && bValue === null) return 0
+    if (aValue === null) return 1
+    if (bValue === null) return -1
+    const result = typeof aValue === "string" ? aValue.localeCompare(bValue as string) : aValue - (bValue as number)
+    return sortDirection === "asc" ? result : -result
+  }) : filteredModels
   const totalPages = Math.max(1, Math.ceil(filteredModels.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
-  const visibleModels = filteredModels.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  const visibleModels = sortedModels.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   return <div className="space-y-6">
-    <ModelManagementHeader activeTab={activeTab} loading={loading} createDisabled={!providers.length} onTabChange={onTabChange} onRefresh={load} onCreate={startCreate} />
+    <ModelManagementHeader page="models" loading={loading} createDisabled={!providers.length} onRefresh={load} onCreate={startCreate} actions={
+      <Button variant="outline" onClick={handleBatchTest} disabled={batchTesting || loading || filteredModels.length === 0}>
+        {batchTesting ? <Loader2 className="mr-2 h-4 w-4 animate-spin"/> : <FlaskConical className="mr-2 h-4 w-4"/>}
+        {selectedIds.size > 0 ? t("Batch test ({count})", { count: selectedIds.size }) : t("Batch test")}
+      </Button>
+    } />
+    <div className="flex w-fit flex-wrap items-center rounded-lg border bg-muted/35 p-1" role="tablist" aria-label={t("Type")}>
+      {[{ value: "all", label: "All" }, ...types].map(option => <button key={option.value} type="button" role="tab" aria-selected={typeFilter === option.value} onClick={() => { setTypeFilter(option.value); setPage(1) }} className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${typeFilter === option.value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{t(option.label)}</button>)}
+    </div>
     <div className="data-panel">
-      <Table><TableHeader><TableRow><TableHead>{t("Name")}</TableHead><TableHead>{t("Provider cost")}</TableHead><TableHead>{t("Provider")} / {t("Upstream")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="w-32" /></TableRow></TableHeader>
-      <TableBody>{loading ? <TableRow><TableCell colSpan={5} className="h-28 text-center text-muted-foreground">{t("Loading models…")}</TableCell></TableRow> : filteredModels.length === 0 ? <TableRow><TableCell colSpan={5} className="h-32 text-center text-muted-foreground">{t("No models yet. Add a model to make it available directly or through routes.")}</TableCell></TableRow> : visibleModels.map(m => <TableRow key={m.id}>
+      <Table><TableHeader><TableRow>
+        <TableHead className="w-10"><SelectionCheckbox
+          checked={visibleModels.length > 0 && visibleModels.every(m => selectedIds.has(m.id))}
+          indeterminate={visibleModels.some(m => selectedIds.has(m.id)) && !visibleModels.every(m => selectedIds.has(m.id))}
+          onChange={on => setSelectedIds(ids => visibleModels.reduce((next, m) => toggleInSet(next, m.id, on), ids))}
+          label={t("Select all on this page")}
+        /></TableHead>
+        <TableHead>{sortHeader("name", "Name")}</TableHead><TableHead>{sortHeader("type", "Type")}</TableHead><TableHead>{sortHeader("cost", "Cost price")}</TableHead><TableHead>{sortHeader("status", "Status")}</TableHead><TableHead>{sortHeader("connectivity", "Connectivity")}</TableHead><TableHead className="w-40" /></TableRow></TableHeader>
+      <TableBody>{loading ? <TableRow><TableCell colSpan={7} className="h-28 text-center text-muted-foreground">{t("Loading models…")}</TableCell></TableRow> : filteredModels.length === 0 ? <TableRow><TableCell colSpan={7} className="h-32 text-center text-muted-foreground">{t("No models yet. Add a model, then add it to a route to make it callable.")}</TableCell></TableRow> : visibleModels.map(m => <TableRow key={m.id} data-state={selectedIds.has(m.id) ? "selected" : undefined}>
+        <TableCell className="w-10"><SelectionCheckbox checked={selectedIds.has(m.id)} onChange={on => setSelectedIds(ids => toggleInSet(ids, m.id, on))} label={t("Select {name}", { name: qualifiedModelName(m) })} /></TableCell>
         <TableCell>
           <div className="flex items-center gap-2">
-            <span className="font-mono text-sm font-semibold">{m.name}</span>
-            <button type="button" onClick={() => copyName(m.name)} className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground" title={t("Copy model name")} aria-label="Copy model name">
-              {copiedName === m.name ? <Check className="h-3.5 w-3.5 text-emerald-600"/> : <Copy className="h-3.5 w-3.5"/>}
+            <span className="font-mono text-sm font-semibold"><span className="font-normal text-muted-foreground">{m.provider?.name ?? "?"}/</span>{m.name}</span>
+            <button type="button" onClick={() => copyName(qualifiedModelName(m))} className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground" title={t("Copy model name")} aria-label="Copy model name">
+              {copiedName === qualifiedModelName(m) ? <Check className="h-3.5 w-3.5 text-emerald-600"/> : <Copy className="h-3.5 w-3.5"/>}
             </button>
-            {m.model_type && m.model_type !== "chat" && <Badge variant="secondary">{m.model_type}</Badge>}
           </div>
           {m.display_name && m.display_name !== m.name && <div className="mt-0.5 text-xs text-muted-foreground">{m.display_name}</div>}
         </TableCell>
-        {Boolean(m.pricing_rules?.trim() || m.upstream_variants?.trim() || m.edit_upstream_model)
-          ? <TableCell><span className="inline-flex items-center gap-1.5 font-medium text-primary"><GitBranch className="h-3.5 w-3.5"/>{t("{count} variant rules", { count: pricingRulesToRows(m.pricing_rules, m).length })}</span></TableCell>
-          : m.model_type === "image"
-          ? <TableCell className="tabular-nums">${microToUSD(m.image_price_micro_usd)} / image</TableCell>
-          : m.billing_mode === "provider_credits"
-          ? <TableCell className="tabular-nums">${microToUSD(m.credit_price_micro_usd_per_k || (m.provider.type === ELEVENLABS_PROVIDER_TYPE ? 100_000 : 0))} / 1K credits</TableCell>
-          : m.billing_mode === "input_characters"
-          ? <TableCell className="tabular-nums">${microToUSD(m.credit_price_micro_usd_per_k)} / 1K characters</TableCell>
-          : isMediaType(m.model_type)
-          ? <TableCell className="tabular-nums">{mediaPriceLabel(m, m.model_type)}</TableCell>
-          : <TableCell className="tabular-nums">${microToUSD(m.input_price_micro_usd_per_m)} / ${microToUSD(m.output_price_micro_usd_per_m)}</TableCell>}
-        <TableCell><div className="flex items-center gap-2"><span className="font-mono text-xs text-muted-foreground"><span className="font-medium not-italic text-foreground">{m.provider.name}</span>{(pricingRulesToRows(m.pricing_rules, m)[0]?.upstream_model || m.upstream_model) ? `/${pricingRulesToRows(m.pricing_rules, m)[0]?.upstream_model || m.upstream_model}` : ""}</span>{pricingRulesToRows(m.pricing_rules, m).length > 1 && <Badge variant="secondary">{t("{count} variants", { count: pricingRulesToRows(m.pricing_rules, m).length })}</Badge>}</div></TableCell>
-        <TableCell><Badge variant={m.status === 1 ? "default" : "secondary"}>{m.status === 1 ? t("Enabled") : t("Disabled")}</Badge></TableCell>
-        <TableCell><div className="flex justify-end"><Button variant="ghost" size="icon" aria-label={t("Duplicate model")} title={t("Duplicate model")} onClick={() => startDuplicate(m)}><Copy className="h-4 w-4 text-muted-foreground"/></Button><Button variant="ghost" size="icon" aria-label="Edit model" onClick={() => startEdit(m)}><Pencil className="h-4 w-4"/></Button><Button variant="ghost" size="icon" aria-label="Delete model" onClick={() => setDeleteTarget(m)}><Trash2 className="h-4 w-4 text-muted-foreground"/></Button></div></TableCell>
+        <TableCell>
+          <div className="text-sm">{t(MODEL_TYPE_OPTIONS.find(o => o.value === (m.model_type || "chat"))?.label ?? m.model_type)}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{m.provider?.display_name || m.provider?.name || "?"}</div>
+        </TableCell>
+        <TableCell><CostSummary model={m} /></TableCell>
+        <TableCell><Switch checked={m.status === 1} disabled={togglingIds.has(m.id)} onCheckedChange={() => handleToggleStatus(m)} aria-label={m.status === 1 ? t("Enabled") : t("Disabled")} title={m.status === 1 ? t("Enabled") : t("Disabled")} /></TableCell>
+        <TableCell><ConnectivityStatus result={m} testing={testingIds.has(m.id)} /></TableCell>
+        <TableCell><div className="flex justify-end"><Button variant="ghost" size="icon" disabled={testingIds.has(m.id)} onClick={() => runQuickTest(m)} title={t("Test connectivity")} aria-label={t("Test connectivity")}>{testingIds.has(m.id) ? <Loader2 className="h-4 w-4 animate-spin"/> : <FlaskConical className="h-4 w-4"/>}</Button><Button variant="ghost" size="icon" aria-label={t("Duplicate model")} title={t("Duplicate model")} onClick={() => startDuplicate(m)}><Copy className="h-4 w-4 text-muted-foreground"/></Button><Button variant="ghost" size="icon" aria-label="Edit model" onClick={() => startEdit(m)}><Pencil className="h-4 w-4"/></Button><Button variant="ghost" size="icon" aria-label="Delete model" onClick={() => setDeleteTarget(m)}><Trash2 className="h-4 w-4 text-muted-foreground"/></Button></div></TableCell>
       </TableRow>)}</TableBody></Table>
     </div>
     <DataPagination page={currentPage} total={filteredModels.length} loading={loading} onPageChange={setPage} />
@@ -553,14 +681,17 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
       <div className="grid gap-5 py-2"><div className="grid grid-cols-2 gap-4"><div className="grid gap-2"><Label>{t("Name")}</Label><Input value={form.name} onChange={e => setForm(f => ({...f, name:e.target.value}))} placeholder="deepseek-v4-flash"/></div>
       <div className="grid gap-2"><Label>{t("Display name")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label><Input value={form.display_name} onChange={e => setForm(f => ({...f, display_name:e.target.value}))} placeholder="DeepSeek V4 Flash"/></div></div>
       <div className="grid grid-cols-2 gap-4"><div className="grid gap-2"><Label>{t("Provider")}</Label>
-        <Select value={form.provider_id} onValueChange={v => setForm(f => {
-          const provider = providers.find(p => p.id === Number(v))
-          const upstream = configuredUpstream(f)
-          return suggestKnownPricing({...f, provider_id:String(v), pricingRules: f.pricingRules.map(rule => rule.conditions.length === 0 ? {...rule, upstream_model: upstream} : rule)}, provider)
-        })} items={eligibleProviders.map(p => ({ value: String(p.id), label: p.name }))}>
-          <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>{eligibleProviders.map(p => <SelectItem key={p.id} value={String(p.id)}>{p.name}</SelectItem>)}</SelectContent>
-        </Select></div><div className="grid gap-2"><Label>{t("Type")}</Label>
+        <SearchableSelect
+          value={form.provider_id}
+          onValueChange={v => setForm(f => {
+            const provider = providers.find(p => p.id === Number(v))
+            const upstream = configuredUpstream(f)
+            return suggestKnownPricing({...f, provider_id:String(v), pricingRules: f.pricingRules.map(rule => rule.conditions.length === 0 ? {...rule, upstream_model: upstream} : rule)}, provider)
+          })}
+          options={eligibleProviders.map(p => ({ value: String(p.id), label: p.name, description: p.display_name && p.display_name !== p.name ? p.display_name : undefined }))}
+          searchPlaceholder={t("Search providers…")}
+          emptyLabel={t("No providers found")}
+        /></div><div className="grid gap-2"><Label>{t("Type")}</Label>
         <Select value={form.model_type} onValueChange={v => setForm(f => {
           const modelType = String(v)
           const provider = providers.find(item => item.id === Number(f.provider_id)) ?? providers[0]
@@ -647,7 +778,7 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
                         <SelectTrigger className="h-8 w-full text-xs"><SelectValue /></SelectTrigger>
                         <SelectContent>{CHARGE_UNIT_OPTIONS.map(item => <SelectItem key={item.value} value={item.value}>{t(item.label)}</SelectItem>)}</SelectContent>
                       </Select>
-                      <div className="relative"><Input type="number" min="0" step="0.000001" value={charge.price} onChange={e => setChargeAt(ruleIndex, chargeIndex, { price: e.target.value })} className="h-8 pr-16 tabular-nums"/><span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-[9px] text-muted-foreground">{t(option.suffix)}</span></div>
+                      <div className="relative"><Input type="number" min="0" step="0.000001" value={charge.price} onChange={e => setChargeAt(ruleIndex, chargeIndex, { price: e.target.value })} placeholder={charge.unit === "cached_input_tokens" ? t("Same as input") : t("Not set")} className="h-8 pr-16 tabular-nums"/><span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-[9px] text-muted-foreground">{t(option.suffix)}</span></div>
                       <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Remove charge" onClick={() => removeCharge(ruleIndex, chargeIndex)}><X className="h-3.5 w-3.5 text-muted-foreground"/></Button>
                     </div>
                     {charge.unit === "parameter_items" && <div className="grid grid-cols-[minmax(0,1.7fr)_minmax(72px,.7fr)] gap-1.5 border-t border-sky-100 bg-sky-50/35 p-1.5 dark:border-sky-950 dark:bg-sky-950/20">
@@ -697,7 +828,7 @@ export default function ModelsPage({ activeTab, onTabChange }: ModelsPageProps) 
         </div>)}
         <p className="text-xs text-muted-foreground">{t("Defaults fill only fields the caller omitted. Explicit caller values win before rule matching and forwarding.")}</p>
       </div>
-      <div className="flex items-center justify-between rounded-md border p-3"><div><Label>{t("Enabled")}</Label><p className="text-xs text-muted-foreground">{t("Enabled models are callable and can join routes.")}</p></div><Switch checked={form.enabled} onCheckedChange={v => setForm(f => ({...f, enabled:v}))}/></div>
+      <div className="flex items-center justify-between rounded-md border p-3"><div><Label>{t("Enabled")}</Label><p className="text-xs text-muted-foreground">{t("Enabled models can serve routes; callers reach them only through routes.")}</p></div><Switch checked={form.enabled} onCheckedChange={v => setForm(f => ({...f, enabled:v}))}/></div>
       {testResult && testResult.results.map((r, i) => <div key={i} className="rounded-md border p-3 text-sm">
         <div className="flex items-center justify-between gap-3">
           <span className="min-w-0 break-all font-mono text-xs">{r.model}</span>

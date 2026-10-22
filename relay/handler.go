@@ -53,7 +53,7 @@ func ChatCompletions(c *gin.Context) {
 
 	// Resolve the public model to its route; members carry priority/weight,
 	// the route carries selling prices, atomic models carry cost prices.
-	route, err := resolveRoute(req.Model)
+	route, err := resolveRoute(c, req.Model)
 	if err != nil || routeType(route) != model.ModelTypeChat || len(route.Members) == 0 {
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": map[string]string{
@@ -78,98 +78,124 @@ func ChatCompletions(c *gin.Context) {
 	fingerprint := sessionFingerprint(c.GetHeader("X-Session-Id"), toInt(apiKeyID), &req)
 
 	var lastErr error
+	plan := newRoutePlan(route)
 
-	// Try each priority group, fallback to next on failure
-	for _, group := range groups {
-		// Deterministic weighted order per conversation within a priority
-		ordered := stickyOrder(group, fingerprint)
+	// Try each priority group, fallback to next on failure. Members priced
+	// above the selling price are deferred to a final pass.
+	for _, tier := range plan.tiers() {
+		for _, group := range groups {
+			// Deterministic weighted order per conversation within a priority
+			ordered := stickyOrder(group, fingerprint)
 
-		for _, p := range ordered {
-			provider := GetProvider(&p)
-			member := memberByProvider[p.ID]
-			atomic := member.ProviderModel
+			for _, p := range ordered {
+				if !plan.admit(tier, p.ID, memberByProvider[p.ID].ProviderModel.ID) {
+					continue
+				}
+				provider := GetProvider(&p)
+				member := memberByProvider[p.ID]
+				atomic := member.ProviderModel
 
-			baseConfig := parseExtraParams(atomic.ExtraParams)
-			probeReq := req
-			probeReq.ExtraParams = mergeRequestParams(baseConfig, req.Params)
-			probeReq.Params = nil
-			variant, variantErr := resolveModelRule(&atomic, chatPricingContext(&probeReq), atomic.UpstreamModel, baseConfig)
-			if variantErr != nil {
-				lastErr = variantErr
-				continue
-			}
-			upstreamModel := variant.UpstreamModel
-			relayReq := req
-			relayReq.Model = upstreamModel
-			relayReq.ExtraParams = mergeRequestParams(variant.ConfiguredParams, req.Params)
-			relayReq.Params = nil
-			pricing := variant.Pricing
-			sellingPricing, sellingErr := resolveRoutePricing(route, chatPricingContext(&relayReq))
-			if sellingErr != nil {
-				lastErr = sellingErr
-				continue
-			}
-
-			log.Printf("relay: model=%s -> %s provider=%d(%s) api_type=%s priority=%d",
-				req.Model, upstreamModel, p.ID, p.Name, p.APIType, p.Priority)
-
-			if relayReq.Stream {
-				// True streaming: chunks pass through as they arrive. Headers
-				// are only committed on the first byte, so a provider that
-				// fails before producing output still falls back.
-				cw := &commitWriter{c: c}
-				usage, err := provider.Stream(&p, &relayReq, cw, cw.Flush)
-
-				if err != nil {
-					lastErr = err
-					log.Printf("relay: provider=%d(%s) failed: %v (committed=%v)", p.ID, p.Name, err, cw.committed)
-					if !cw.committed {
-						continue
+				baseConfig := parseExtraParams(atomic.ExtraParams)
+				probeReq := req
+				probeReq.ExtraParams = mergeRequestParams(baseConfig, req.Params)
+				probeReq.Params = nil
+				variant, variantErr := resolveModelRule(&atomic, chatPricingContext(&probeReq), atomic.UpstreamModel, baseConfig)
+				if variantErr != nil {
+					lastErr = variantErr
+					continue
+				}
+				upstreamModel := variant.UpstreamModel
+				relayReq := req
+				relayReq.Model = upstreamModel
+				relayReq.ExtraParams = mergeRequestParams(variant.ConfiguredParams, req.Params)
+				relayReq.Params = nil
+				pricing := variant.Pricing
+				sellingPricing, sellingErr := resolveRoutePricing(route, chatPricingContext(&relayReq))
+				if sellingErr != nil {
+					lastErr = sellingErr
+					continue
+				}
+				loses := chatLoses(&relayReq, &atomic, route, pricing, sellingPricing)
+				if skip, blocked := plan.deferLoss(tier, p.ID, loses); skip {
+					if blocked {
+						lastErr = &blockedLossError{provider: p.Name}
 					}
-					// Output already started; the stream is broken mid-flight
-					go model.CreateCallLog(&model.CallLog{
-						Model: req.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
-						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, AppURL: appURL, Stream: true,
-						RequestID: requestID, FirstTokenMs: cw.firstTokenMs(start),
-						DurationMs: time.Since(start).Milliseconds(),
-						Status:     "error", ErrorMessage: "stream interrupted: " + err.Error(),
-						ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
+					continue
+				}
+
+				log.Printf("relay: model=%s -> %s provider=%d(%s) api_type=%s priority=%d loss=%v",
+					req.Model, upstreamModel, p.ID, p.Name, p.APIType, p.Priority, loses)
+
+				if relayReq.Stream {
+					// True streaming: chunks pass through as they arrive. Headers
+					// are only committed on the first byte, so a provider that
+					// fails before producing output still falls back.
+					cw := &commitWriter{c: c}
+					var usage *Usage
+					err := withRetry(func() (err error) {
+						usage, err = provider.Stream(&p, &relayReq, cw, cw.Flush)
+						return err
+					}, func() bool { return !cw.committed })
+					recordMemberOutcome(atomic.ID, err)
+
+					if err != nil {
+						lastErr = err
+						log.Printf("relay: provider=%d(%s) failed: %v (committed=%v)", p.ID, p.Name, err, cw.committed)
+						if !cw.committed {
+							continue
+						}
+						// Output already started; the stream is broken mid-flight
+						go model.CreateCallLog(&model.CallLog{
+							Model: req.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
+							ProviderID: p.ID, ProviderModelID: atomic.ID, ProviderName: p.Name, AppName: appName, AppURL: appURL, Stream: true,
+							RequestID: requestID, FirstTokenMs: cw.firstTokenMs(start),
+							DurationMs: time.Since(start).Milliseconds(),
+							Status:     "error", ErrorMessage: "stream interrupted: " + err.Error(),
+							ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
+						})
+						return
+					}
+
+					cw.Flush()
+					logCall(callLogParams{
+						req: req, upstreamModel: upstreamModel, provider: &p,
+						apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
+						requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
+						stream: true, usage: usage, finishReason: cw.finishReason,
+						start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
+						lossRouted: loses,
 					})
 					return
 				}
 
-				cw.Flush()
+				var resp *ChatResponse
+				err := withRetry(func() (err error) {
+					resp, err = provider.Send(&p, &relayReq)
+					return err
+				}, nil)
+				recordMemberOutcome(atomic.ID, err)
+				if err != nil {
+					lastErr = err
+					log.Printf("relay: provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
+					continue
+				}
+
+				c.JSON(http.StatusOK, resp)
+
+				finishReason := ""
+				if len(resp.Choices) > 0 && resp.Choices[0].FinishReason != nil {
+					finishReason = *resp.Choices[0].FinishReason
+				}
 				logCall(callLogParams{
 					req: req, upstreamModel: upstreamModel, provider: &p,
 					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
-					requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
-					stream: true, usage: usage, finishReason: cw.finishReason,
+					requestID: requestID,
+					stream:    false, usage: resp.Usage, finishReason: finishReason,
 					start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
+					lossRouted: loses,
 				})
 				return
 			}
-
-			resp, err := provider.Send(&p, &relayReq)
-			if err != nil {
-				lastErr = err
-				log.Printf("relay: provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
-				continue
-			}
-
-			c.JSON(http.StatusOK, resp)
-
-			finishReason := ""
-			if len(resp.Choices) > 0 && resp.Choices[0].FinishReason != nil {
-				finishReason = *resp.Choices[0].FinishReason
-			}
-			logCall(callLogParams{
-				req: req, upstreamModel: upstreamModel, provider: &p,
-				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
-				requestID: requestID,
-				stream:    false, usage: resp.Usage, finishReason: finishReason,
-				start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
-			})
-			return
 		}
 	}
 
@@ -260,6 +286,7 @@ type callLogParams struct {
 	route          *model.ModelRoute    // selling prices
 	pricing        *resolvedPricing     // matched unified cost rule, nil for legacy flat prices
 	sellingPricing *resolvedPricing     // matched route selling rule, nil for legacy route prices
+	lossRouted     bool                 // served by a member priced above the selling price
 }
 
 // logCall persists a CallLog entry in the background so DB latency never
@@ -285,6 +312,10 @@ func logCall(p callLogParams) {
 		Status:        "success",
 		MarkupBPS:     int(routeMarkupBPS(p.route)),
 		CallType:      model.ModelTypeChat,
+		LossRouted:    p.lossRouted,
+	}
+	if p.atomic != nil {
+		entry.ProviderModelID = p.atomic.ID
 	}
 	usage := model.PricingUsage{Requests: 1, Outputs: 1, InputCharacters: pricingCharacters(p.req.Messages)}
 	if p.usage != nil {
@@ -345,7 +376,11 @@ func preflightChatRequest(req *ChatRequest, route *model.ModelRoute) error {
 		relayReq.Model = variant.UpstreamModel
 		relayReq.ExtraParams = mergeRequestParams(variant.ConfiguredParams, req.Params)
 		relayReq.Params = nil
-		if _, err = resolveRoutePricing(route, chatPricingContext(&relayReq)); err == nil {
+		selling, err := resolveRoutePricing(route, chatPricingContext(&relayReq))
+		if err == nil && route.BlockLossRouting && chatLoses(&relayReq, atomic, route, variant.Pricing, selling) {
+			err = &blockedLossError{provider: atomic.Provider.Name}
+		}
+		if err == nil {
 			return nil
 		}
 		lastErr = err
@@ -398,11 +433,11 @@ func extractStreamFinishReason(data []byte) string {
 	return finishReason
 }
 
-// resolveRoute maps the caller-visible model name to a route. An enabled
-// route with this name wins; otherwise an enabled atomic model with this
-// name is served directly (billed at its configured prices).
-func resolveRoute(name string) (*model.ModelRoute, error) {
-	return model.ResolveEnabledRoute(name)
+// resolveRoute maps the caller-visible model name to an enabled route. Only
+// callers with direct model access (administrators) may also name an atomic
+// model, which is then served alone at its configured prices.
+func resolveRoute(c *gin.Context, name string) (*model.ModelRoute, error) {
+	return model.ResolveEnabledRoute(name, c.GetBool("direct_model_access"))
 }
 
 // chatSellingPrices returns the per-1M prices the caller is charged. A route
@@ -674,7 +709,11 @@ func ListModels(c *gin.Context) {
 		}
 	}
 
-	// Models not shadowed by a route are directly callable by name
+	// Atomic models are listed only for callers who may call them directly
+	if !c.GetBool("direct_model_access") {
+		c.JSON(http.StatusOK, gin.H{"object": "list", "data": models})
+		return
+	}
 	providerModels, err := model.GetAllProviderModels()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -682,7 +721,7 @@ func ListModels(c *gin.Context) {
 	}
 	for _, m := range providerModels {
 		if m.Status == 1 && m.Provider.Status == 1 {
-			add(m.Name, m.DisplayName, m.ModelType)
+			add(m.QualifiedName(), m.DisplayName, m.ModelType)
 		}
 	}
 

@@ -1,24 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
-import { Check, Copy, ExternalLink, KeyRound, Plus, TerminalSquare } from "lucide-react"
+import { useCallback, useEffect, useState } from "react"
+import { BadgeDollarSign, Check, ChevronRight, Copy, ExternalLink, KeyRound, Plus, ScrollText, TerminalSquare, WalletCards, type LucideIcon } from "lucide-react"
 import { useNavigate } from "react-router"
 
-import { getRuntimeMeta, listApiKeys, listPlaygroundModels, type ApiKey, type PlaygroundModel } from "@/lib/api"
+import { getMyWallet, getRuntimeMeta, isCallableApiKey, listApiKeys, listCallLogs, listPlaygroundModels, type ApiKey, type PlaygroundModel } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { CodeEditor } from "@/components/code-editor"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useToast } from "@/components/ui/toast"
+import { useAuth } from "@/lib/auth"
 import { useI18n } from "@/lib/i18n"
 
-type ExampleLanguage = "curl" | "python" | "node"
+type ExampleLanguage = "env" | "json" | "curl" | "python" | "node"
 type ApiProtocol = "openai" | "anthropic"
+
+const moneyFormatter = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const formatMoney = (value: number) => moneyFormatter.format(value / 1_000_000)
 
 function maskKey(key: string): string {
   if (key.length < 12) return key
   return `${key.slice(0, 7)}${"•".repeat(8)}${key.slice(-4)}`
 }
 
+// Models grouped by type, in the same order and labels as the playground
+const MODEL_GROUPS = [
+  { type: "chat", label: "Text models" },
+  { type: "image", label: "Image models" },
+  { type: "video", label: "Video models" },
+  { type: "audio", label: "Audio models" },
+  { type: "music", label: "Music models" },
+]
+
 export default function OverviewPage() {
   const { t } = useI18n()
+  const { user } = useAuth()
   const navigate = useNavigate()
   const { toast } = useToast()
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([])
@@ -26,27 +40,34 @@ export default function OverviewPage() {
   const [selectedKeyID, setSelectedKeyID] = useState("")
   const [selectedModel, setSelectedModel] = useState("")
   const [apiBaseURL, setApiBaseURL] = useState("")
-  const [language, setLanguage] = useState<ExampleLanguage>("curl")
+  const [language, setLanguage] = useState<ExampleLanguage>("env")
   const [protocolChoice, setProtocolChoice] = useState<ApiProtocol>("openai")
   const [copied, setCopied] = useState("")
   const [loading, setLoading] = useState(true)
   const [draft, setDraft] = useState<string | null>(null)
+  const [modelCount, setModelCount] = useState<number>()
+  const [balance, setBalance] = useState<number>()
+  const [requestTotal, setRequestTotal] = useState<number>()
 
   const load = useCallback(async () => {
     setLoading(true)
+    // Summary figures are secondary: a failure leaves the tile at "—".
+    getMyWallet(1).then((res) => setBalance(res.data.balance_micro_usd)).catch(() => {})
+    listCallLogs(1, 0).then((res) => setRequestTotal(res.total)).catch(() => {})
     try {
       const [nextKeys, nextModels, meta] = await Promise.all([listApiKeys(), listPlaygroundModels(), getRuntimeMeta()])
-      const enabledKeys = nextKeys.filter((key) => key.status === 1)
+      const enabledKeys = nextKeys.filter((key) => isCallableApiKey(key, user?.id))
       setApiKeys(enabledKeys)
-      const exampleModels = nextModels.filter(model => model.type !== "browser")
+      const exampleModels = nextModels.filter(model => ["chat", "image", "video", "audio", "music"].includes(model.type))
       setModels(exampleModels)
+      setModelCount(nextModels.length)
       setApiBaseURL(meta.api_base_url)
       setSelectedKeyID((current) => enabledKeys.some((key) => String(key.id) === current) ? current : String(enabledKeys[0]?.id ?? ""))
       setSelectedModel((current) => exampleModels.some((model) => model.name === current) ? current : (exampleModels[0]?.name ?? ""))
     } catch (err) {
       toast({ title: t("Failed to load API setup"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
     } finally { setLoading(false) }
-  }, [toast, t])
+  }, [toast, t, user?.id])
 
   useEffect(() => { void load() }, [load])
 
@@ -59,17 +80,14 @@ export default function OverviewPage() {
   const isVideo = model?.type === "video"
   const isAudio = model?.type === "audio"
   const isMusic = model?.type === "music"
-  const isSearch = model?.type === "search"
-  const isFetch = model?.type === "fetch"
-  const isWebTool = isSearch || isFetch
   // Audio and music have no OpenAI SDK method, so their samples call the
   // gateway's endpoints over plain HTTP; jobPath is the collection they poll.
   const jobPath = isAudio ? "audios/generations" : isMusic ? "music/generations" : ""
   const isMedia = isImage || isVideo || isAudio || isMusic
   // Media and web tools use native endpoints on the /api/v1 surface.
-  const protocol: ApiProtocol = isMedia || isWebTool ? "openai" : protocolChoice
+  const protocol: ApiProtocol = isMedia ? "openai" : protocolChoice
   const activeBaseURL = protocol === "anthropic" ? anthropicBaseURL : baseURL
-  const requestPath = isSearch ? "web/search" : isFetch ? "web/fetch" : isImage ? "images/generations" : isVideo ? "videos/generations" : jobPath || "chat/completions"
+  const requestPath = isImage ? "images/generations" : isVideo ? "videos/generations" : jobPath || "chat/completions"
   const endpoint = protocol === "anthropic"
     ? `${anthropicBaseURL}/v1/messages`
     : `${baseURL}/${requestPath}`
@@ -80,10 +98,6 @@ export default function OverviewPage() {
   const jobSeconds = isMusic ? "30" : "10"
   const payload = protocol === "anthropic"
     ? { model: chatModel, max_tokens: 1024, messages: [{ role: "user", content: "Why is the sky blue?" }] }
-    : isSearch
-      ? { model: selectedModel || "web-search", query: "latest gRouter release", max_results: 5 }
-      : isFetch
-        ? { model: selectedModel || "web-fetch", urls: ["https://example.com/docs"], format: "markdown" }
         : isImage
       ? { model: selectedModel || "your-image-model", prompt: "A quiet harbor at blue hour", size: "1024x1024" }
       : isVideo
@@ -94,7 +108,9 @@ export default function OverviewPage() {
   const payloadJSON = JSON.stringify(payload, null, 2)
   const key = selectedKey?.key ?? "YOUR_API_KEY"
 
-  const examples = useMemo<Record<ExampleLanguage, string>>(() => protocol === "anthropic" ? ({
+  const examples: Record<ExampleLanguage, string> = protocol === "anthropic" ? ({
+    env: `ANTHROPIC_BASE_URL=${anthropicBaseURL}\nANTHROPIC_API_KEY=${key}\nANTHROPIC_MODEL=${chatModel}`,
+    json: JSON.stringify({ base_url: anthropicBaseURL, api_key: key, model: chatModel }, null, 2),
     curl: `curl ${endpoint} \\\n  -H "x-api-key: ${key}" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '${payloadJSON}'`,
     python: `from anthropic import Anthropic
 
@@ -123,16 +139,10 @@ const response = await client.messages.create({
 });
 console.log(response.content[0].text);`,
   }) : ({
+    env: `OPENAI_BASE_URL=${baseURL}\nOPENAI_API_KEY=${key}\nOPENAI_MODEL=${selectedModel || "your-model"}`,
+    json: JSON.stringify({ base_url: baseURL, api_key: key, model: selectedModel || "your-model" }, null, 2),
     curl: `curl ${endpoint} \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '${payloadJSON}'`,
-    python: isWebTool ? `import requests
-
-response = requests.post(
-    "${endpoint}",
-    headers={"Authorization": "Bearer ${key}"},
-    json=${payloadJSON},
-)
-response.raise_for_status()
-print(response.json())` : jobPath ? `import time
+    python: jobPath ? `import time
 
 import requests
 
@@ -174,16 +184,7 @@ print(video.data[0]["url"])` : `response = client.chat.completions.create(
     messages=[{"role": "user", "content": "Why is the sky blue?"}],
 )
 print(response.choices[0].message.content)`}`,
-    node: isWebTool ? `const response = await fetch("${endpoint}", {
-  method: "POST",
-  headers: {
-    Authorization: "Bearer ${key}",
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify(${payloadJSON}),
-});
-if (!response.ok) throw new Error(await response.text());
-console.log(await response.json());` : jobPath ? `const BASE_URL = "${baseURL}";
+    node: jobPath ? `const BASE_URL = "${baseURL}";
 const headers = {
   Authorization: "Bearer ${key}",
   "Content-Type": "application/json",
@@ -226,7 +227,7 @@ console.log(video.data[0].url);` : `const response = await client.chat.completio
   messages: [{ role: "user", content: "Why is the sky blue?" }],
 });
 console.log(response.choices[0].message.content);`}`,
-  }), [anthropicBaseURL, baseURL, chatModel, endpoint, isImage, isVideo, isWebTool, jobModel, jobPath, jobPrompt, jobSeconds, key, payloadJSON, protocol, selectedModel, videoModel])
+  })
 
   const example = examples[language]
   const [prevExample, setPrevExample] = useState(example)
@@ -245,51 +246,82 @@ console.log(response.choices[0].message.content);`}`,
   }
 
   return <div className="space-y-6">
-    <div className="flex items-end justify-between gap-4">
-      <div><h1>{t("Overview")}</h1><p>{t("Connect your application to gRouter in a few lines of code.")}</p></div>
+    <section className="flex flex-wrap items-center justify-between gap-5">
+      <p className="text-2xl font-bold leading-snug tracking-[-0.03em] text-foreground">{t("One API key for every model.")}</p>
       <div className="flex items-center gap-2"><Button variant="outline" onClick={() => navigate("/playground")}><TerminalSquare />{t("Open Playground")}</Button><Button onClick={() => navigate("/keys")}><Plus />{t("Create API Key")}</Button></div>
-    </div>
+    </section>
 
-    <div className="grid overflow-hidden rounded-xl border bg-card lg:grid-cols-[360px_minmax(0,1fr)]">
-      <section className="border-b p-6 lg:border-b-0 lg:border-r lg:p-8">
-        <div className="text-xs font-semibold uppercase tracking-[.14em] text-primary">{t("Quick start")}</div>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">{t("Choose an API key and model. The examples update automatically.")}</p>
-
-        <div className="mt-7 space-y-3">
-          <div className="rounded-xl border bg-muted/25 p-4">
-            <div className="flex items-center justify-between"><span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Base URL</span><button type="button" onClick={() => copy(activeBaseURL, "url")} className="cursor-pointer text-muted-foreground hover:text-foreground" title={t("Copy Base URL")}>{copied === "url" ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}</button></div>
-            <code className="mt-3 block truncate text-sm font-semibold">{apiBaseURL ? activeBaseURL : t("Loading endpoint…")}</code>
-          </div>
-
-          <div className="rounded-xl border bg-muted/25 p-4">
-            <div className="flex items-center justify-between"><span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{t("API Key")}</span>{selectedKey && <button type="button" onClick={() => copy(selectedKey.key, "key")} className="cursor-pointer text-muted-foreground hover:text-foreground" title={t("Copy API key")}>{copied === "key" ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}</button>}</div>
-            {apiKeys.length ? <Select value={selectedKeyID} onValueChange={(value) => setSelectedKeyID(String(value))} items={apiKeys.map((item) => ({ value: String(item.id), label: item.name }))}><SelectTrigger className="mt-3 h-9 w-full border-0 bg-transparent px-0 font-mono shadow-none"><SelectValue /></SelectTrigger><SelectContent>{apiKeys.map((item) => <SelectItem key={item.id} value={String(item.id)}><span className="font-sans">{item.name}</span><span className="font-mono text-xs text-muted-foreground">{maskKey(item.key)}</span></SelectItem>)}</SelectContent></Select> : <div className="mt-3"><p className="text-sm text-muted-foreground">{t("No enabled API key.")}</p><Button size="sm" className="mt-3" onClick={() => navigate("/keys")}><KeyRound />{t("Create one")}</Button></div>}
-            {selectedKey && <code className="mt-1 block truncate text-xs text-muted-foreground">{maskKey(selectedKey.key)}</code>}
-          </div>
-
-          <div className="rounded-xl border bg-muted/25 p-4">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{t("Model")}</span>
-            {models.length ? <Select value={selectedModel} onValueChange={(value) => setSelectedModel(String(value))} items={models.map((item) => ({ value: item.name, label: item.name }))}><SelectTrigger className="mt-3 h-9 w-full"><SelectValue /></SelectTrigger><SelectContent>{models.map((item) => <SelectItem key={item.name} value={item.name}>{item.name}<span className="text-xs text-muted-foreground">{item.type}</span></SelectItem>)}</SelectContent></Select> : <p className="mt-3 text-sm text-muted-foreground">{t("No model is currently available.")}</p>}
-          </div>
+    <section className="grid overflow-hidden rounded-xl border bg-card shadow-xs lg:grid-cols-[400px_minmax(0,1fr)]" aria-labelledby="connection-title">
+      <div className="space-y-5 border-b p-6 lg:border-b-0 lg:border-r">
+        <div>
+          <h2 id="connection-title" className="text-base font-semibold">{t("Connection parameters")}</h2>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">{t("Use these values in any client that supports a custom API endpoint.")}</p>
         </div>
-      </section>
 
-      <section className="min-w-0 bg-muted/15">
-        <div className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex w-fit rounded-lg border bg-background p-1">{([['curl', 'cURL'], ['python', 'Python'], ['node', 'Node.js']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setLanguage(value)} className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${language === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
-          <div className="flex items-center gap-3">
-            <div className="flex w-fit rounded-lg border bg-background p-1">{([['openai', 'OpenAI'], ['anthropic', 'Anthropic']] as const).map(([value, label]) => <button key={value} type="button" disabled={(isMedia || isWebTool) && value === "anthropic"} onClick={() => setProtocolChoice(value)} title={(isMedia || isWebTool) && value === "anthropic" ? t(isWebTool ? "Web tools are available through the native REST API and MCP." : "Media generation is only available on the OpenAI API.") : undefined} className={`cursor-pointer rounded-md px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${protocol === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
-            <button type="button" onClick={() => copy(exampleCode, "example")} className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-primary hover:text-primary/80">{copied === "example" ? <Check className="size-4" /> : <Copy className="size-4" />}{copied === "example" ? t("Copied") : t("Copy")}</button>
-          </div>
+        <div className="grid grid-cols-2 rounded-lg border bg-muted/40 p-1" role="tablist" aria-label={t("API protocol")}>
+          {([["openai", t("OpenAI compatible")], ["anthropic", "Anthropic"]] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={protocol === value} disabled={isMedia && value === "anthropic"} onClick={() => setProtocolChoice(value)} title={isMedia && value === "anthropic" ? t("Media generation is only available on the OpenAI API.") : undefined} className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${protocol === value ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}
         </div>
-        <div className="border-b px-6 py-3 text-xs text-muted-foreground"><span className="font-mono text-foreground">POST</span><span className="mx-2 text-border">/</span>{endpoint}</div>
-        <div className="min-h-[430px] overflow-auto p-6 font-mono text-[12.5px] leading-6 text-foreground">
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-muted-foreground">{t("API Key")}</span>
+            {apiKeys.length
+              ? <Select value={selectedKeyID} onValueChange={(value) => setSelectedKeyID(String(value))} items={apiKeys.map((item) => ({ value: String(item.id), label: item.name }))}><SelectTrigger className="h-9 w-full"><SelectValue /></SelectTrigger><SelectContent>{apiKeys.map((item) => <SelectItem key={item.id} value={String(item.id)}><span className="font-sans">{item.name}</span><span className="font-mono text-xs text-muted-foreground">{maskKey(item.key)}</span></SelectItem>)}</SelectContent></Select>
+              : <div className="flex h-9 items-center justify-between gap-2 rounded-md border border-dashed px-3 text-sm text-muted-foreground">{loading ? t("Loading…") : t("No enabled API key.")}{!loading && <Button size="sm" variant="ghost" className="-mr-2 h-7" onClick={() => navigate("/keys")}><KeyRound />{t("Create one")}</Button>}</div>}
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-muted-foreground">{t("Model")}</span>
+            {models.length
+              ? <Select value={selectedModel} onValueChange={(value) => setSelectedModel(String(value))} items={models.map((item) => ({ value: item.name, label: item.name }))}><SelectTrigger className="h-9 w-full"><SelectValue /></SelectTrigger><SelectContent>{MODEL_GROUPS.map((group) => models.some((item) => (item.type || "chat") === group.type) && <SelectGroup key={group.type}><SelectLabel>{t(group.label)}</SelectLabel>{models.filter((item) => (item.type || "chat") === group.type).map((item) => <SelectItem key={item.name} value={item.name}>{item.name}</SelectItem>)}</SelectGroup>)}</SelectContent></Select>
+              : <div className="flex h-9 items-center rounded-md border border-dashed px-3 text-sm text-muted-foreground">{loading ? t("Loading…") : t("No model is currently available.")}</div>}
+          </label>
+        </div>
+
+        <div className="divide-y rounded-lg border">
+          <ConnectionField label="Base URL" value={apiBaseURL ? activeBaseURL : ""} copied={copied === "url"} onCopy={() => copy(activeBaseURL, "url")} />
+          <ConnectionField label="API Key" value={selectedKey?.key ?? ""} display={selectedKey ? maskKey(selectedKey.key) : ""} copied={copied === "key"} onCopy={() => selectedKey && copy(selectedKey.key, "key")} />
+          <ConnectionField label={t("Model")} value={selectedModel} copied={copied === "model"} onCopy={() => copy(selectedModel, "model")} />
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">{protocol === "anthropic" ? t("Anthropic clients add /v1/messages themselves, so the base URL has no /v1.") : t("OpenAI-compatible clients append paths such as /chat/completions to the base URL.")}</p>
+      </div>
+
+      <div className="flex min-w-0 flex-col bg-muted/15">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
+          <div className="flex w-fit flex-wrap rounded-lg border bg-background p-1" role="tablist" aria-label={t("Snippet format")}>{([["env", t("Environment variables")], ["json", "JSON"], ["curl", "cURL"], ["python", "Python"], ["node", "Node.js"]] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={language === value} onClick={() => setLanguage(value)} className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold transition-colors ${language === value ? "bg-primary/8 text-primary" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>)}</div>
+          <button type="button" onClick={() => copy(exampleCode, "example")} className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-primary hover:text-primary/80">{copied === "example" ? <Check className="size-4" /> : <Copy className="size-4" />}{copied === "example" ? t("Copied") : t("Copy")}</button>
+        </div>
+        {(language === "curl" || language === "python" || language === "node") && <div className="border-b px-6 py-3 text-xs text-muted-foreground"><span className="font-mono text-foreground">POST</span><span className="mx-2 text-border">/</span>{endpoint}</div>}
+        <div className="min-h-[360px] flex-1 overflow-auto p-6 font-mono text-[12.5px] leading-6 text-foreground">
           {loading
             ? <pre>{t("Loading your API setup…")}</pre>
             : <CodeEditor value={exampleCode} onChange={setDraft} />}
         </div>
-        <div className="flex items-center gap-2 border-t px-6 py-4 text-xs text-muted-foreground"><ExternalLink className="size-3.5" />{isWebTool ? t("The same API key works with native REST and the remote MCP tools.") : protocol === "anthropic" ? t("The same API key works with the Anthropic SDK and Claude Code.") : t("The same API key works with OpenAI-compatible SDKs.")}</div>
-      </section>
-    </div>
+        <div className="flex items-center gap-2 border-t px-6 py-4 text-xs text-muted-foreground"><ExternalLink className="size-3.5" />{protocol === "anthropic" ? t("The same API key works with the Anthropic SDK and Claude Code.") : t("The same API key works with OpenAI-compatible SDKs.")}</div>
+      </div>
+    </section>
+
+    <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4" aria-label={t("Overview")}>
+      <SummaryTile icon={WalletCards} label={t("Balance")} value={balance === undefined ? undefined : formatMoney(balance)} onClick={() => navigate("/wallet")} />
+      <SummaryTile icon={KeyRound} label={t("API Keys")} value={loading ? undefined : apiKeys.length.toLocaleString()} onClick={() => navigate("/keys")} />
+      <SummaryTile icon={BadgeDollarSign} label={t("Models")} value={modelCount?.toLocaleString()} onClick={() => navigate("/available-models")} />
+      <SummaryTile icon={ScrollText} label={t("Requests")} value={requestTotal?.toLocaleString()} onClick={() => navigate("/logs")} />
+    </section>
   </div>
+}
+
+function ConnectionField({ label, value, display, copied, onCopy }: { label: string; value: string; display?: string; copied: boolean; onCopy: () => void }) {
+  return <div className="flex min-w-0 items-center gap-3 px-3.5 py-2.5">
+    <span className="w-16 shrink-0 text-xs font-medium text-muted-foreground">{label}</span>
+    <code className="min-w-0 flex-1 truncate text-[13px]" title={value}>{(display || value) || "—"}</code>
+    <button type="button" disabled={!value} onClick={onCopy} aria-label={label} className="shrink-0 cursor-pointer text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40">{copied ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}</button>
+  </div>
+}
+
+function SummaryTile({ icon: Icon, label, value, onClick }: { icon: LucideIcon; label: string; value?: string; onClick: () => void }) {
+  return <button type="button" onClick={onClick} className="flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border bg-card px-5 py-5 text-left shadow-xs transition-[box-shadow,transform] duration-150 hover:-translate-y-px hover:shadow-md">
+    <Icon className="box-content size-5 shrink-0 rounded-lg bg-primary/10 p-2 text-primary" />
+    <span className="whitespace-nowrap text-[13px] font-medium text-muted-foreground">{label}</span>
+    <strong className="ml-auto truncate font-mono text-2xl font-medium tracking-[-0.03em]" title={value}>{value ?? "—"}</strong>
+    <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+  </button>
 }

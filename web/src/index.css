@@ -106,3 +106,14 @@
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: oklch(0.55 0.02 264 / 25%); background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: oklch(0.45 0.03 264 / 38%); background-clip: padding-box; }
+
+/* Hide number-field spin buttons: they are easy to hit by accident */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}

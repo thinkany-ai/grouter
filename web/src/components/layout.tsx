@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Outlet, NavLink, useNavigate } from "react-router"
 import { useAuth } from "@/lib/auth"
-import { Key, ScrollText, LogOut, Cpu, Settings, PanelLeft, SquareTerminal, TicketPercent, WalletCards, Users, UserRoundCog, LayoutDashboard, BookOpen, Blocks } from "lucide-react"
+import { Key, ScrollText, LogOut, Cpu, Radio, Route as RouteIcon, Settings, PanelLeft, SquareTerminal, TicketPercent, WalletCards, Users, UserRoundCog, LayoutDashboard, BookOpen, BadgeDollarSign, type LucideIcon } from "lucide-react"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,6 +20,33 @@ const navItemClass = ({ isActive }: { isActive: boolean }) =>
       ? "bg-sidebar-accent text-sidebar-accent-foreground"
       : "text-sidebar-foreground/75 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground"
   )
+
+const navGroups: { label: string; adminOnly?: boolean; items: { to: string; label: string; icon: LucideIcon }[] }[] = [
+  {
+    label: "Workspace",
+    items: [
+      { to: "/overview", label: "Overview", icon: LayoutDashboard },
+      { to: "/available-models", label: "Model Pricing", icon: BadgeDollarSign },
+      { to: "/keys", label: "API Keys", icon: Key },
+      { to: "/logs", label: "Request Logs", icon: ScrollText },
+      { to: "/wallet", label: "Wallet", icon: WalletCards },
+      { to: "/playground", label: "Playground", icon: SquareTerminal },
+      { to: "/docs", label: "Docs", icon: BookOpen },
+    ],
+  },
+  {
+    label: "Admin",
+    adminOnly: true,
+    items: [
+      { to: "/providers", label: "Providers", icon: Radio },
+      { to: "/models", label: "Models", icon: Cpu },
+      { to: "/routes", label: "Model Routes", icon: RouteIcon },
+      { to: "/users", label: "Users", icon: Users },
+      { to: "/user-groups", label: "User Groups", icon: UserRoundCog },
+      { to: "/redemption-codes", label: "Redemption Codes", icon: TicketPercent },
+    ],
+  },
+]
 
 export function Layout() {
   const { user, isAuthenticated, loading, logout } = useAuth()
@@ -54,61 +81,25 @@ export function Layout() {
         )}
       >
         <div className={cn("flex h-[64px] items-center gap-3 px-4", collapsed && "justify-center px-0")}>
-          <img src="/logo.png" alt="gRouter" className="size-6 shrink-0" />
+          <img src="/logo.svg" alt="gRouter" className="size-6 shrink-0" />
           {!collapsed && (
             <h1 className="text-[17px] font-bold leading-tight tracking-[-0.03em] text-foreground">gRouter</h1>
           )}
         </div>
-        <nav className="flex-1 space-y-0.5 p-3">
-          {user?.is_admin && <>
-            {!collapsed && <div className="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground/70">{t("Administration")}</div>}
-            <NavLink to="/models" className={navItemClass} title="Models">
-              <Cpu className="size-4 shrink-0" />
-              {!collapsed && t("Models")}
-            </NavLink>
-            <NavLink to="/services" className={navItemClass} title={t("Services")}>
-              <Blocks className="size-4 shrink-0" />
-              {!collapsed && t("Services")}
-            </NavLink>
-            <NavLink to="/users" className={navItemClass} title="Users">
-              <Users className="size-4 shrink-0" />
-              {!collapsed && t("Users")}
-            </NavLink>
-            <NavLink to="/user-groups" className={navItemClass} title={t("User Groups")}>
-              <UserRoundCog className="size-4 shrink-0" />
-              {!collapsed && t("User Groups")}
-            </NavLink>
-            <NavLink to="/redemption-codes" className={navItemClass} title="Redemption Codes">
-              <TicketPercent className="size-4 shrink-0" />
-              {!collapsed && t("Redemption Codes")}
-            </NavLink>
-          </>}
-          {collapsed && user?.is_admin && <div className="mx-2 my-3 border-t border-sidebar-border" />}
-          {!collapsed && <div className={cn("px-2 pb-1 text-xs font-medium text-muted-foreground/70", user?.is_admin ? "pt-4" : "pt-2")}>{t("Workspace")}</div>}
-          <NavLink to="/overview" className={navItemClass} title={t("Overview")}>
-            <LayoutDashboard className="size-4 shrink-0" />
-            {!collapsed && t("Overview")}
-          </NavLink>
-          <NavLink to="/playground" className={navItemClass} title="Playground">
-            <SquareTerminal className="size-4 shrink-0" />
-            {!collapsed && t("Playground")}
-          </NavLink>
-          <NavLink to="/docs" className={navItemClass} title={t("Docs")}>
-            <BookOpen className="size-4 shrink-0" />
-            {!collapsed && t("Docs")}
-          </NavLink>
-          <NavLink to="/keys" className={navItemClass} title={t("Keys")}>
-            <Key className="size-4 shrink-0" />
-            {!collapsed && t("Keys")}
-          </NavLink>
-          <NavLink to="/logs" className={navItemClass} title="Logs">
-            <ScrollText className="size-4 shrink-0" />
-            {!collapsed && t("Logs")}
-          </NavLink>
-          <NavLink to="/wallet" className={navItemClass} title="Wallet">
-            <WalletCards className="size-4 shrink-0" />
-            {!collapsed && t("Wallet")}
-          </NavLink>
+        <nav className="flex-1 space-y-4 overflow-y-auto p-3">
+          {navGroups.filter((group) => !group.adminOnly || user?.is_admin).map((group) => (
+            <div key={group.label} className="space-y-0.5">
+              {collapsed
+                ? <div className="mx-2 mb-2 h-px bg-sidebar-border" />
+                : <div className="px-2 pb-1 text-xs font-medium text-sidebar-foreground/50">{t(group.label)}</div>}
+              {group.items.map(({ to, label, icon: Icon }) => (
+                <NavLink key={to} to={to} className={navItemClass} title={t(label)}>
+                  <Icon className="size-4 shrink-0" />
+                  {!collapsed && t(label)}
+                </NavLink>
+              ))}
+            </div>
+          ))}
         </nav>
         <div className="p-3">
           <DropdownMenu className="block w-full">

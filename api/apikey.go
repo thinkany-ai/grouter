@@ -43,6 +43,7 @@ type CreateApiKeyRequest struct {
 	Name          string     `json:"name" binding:"required,max=128"`
 	LimitMicroUSD int64      `json:"limit_micro_usd" binding:"gte=0"`
 	ExpiredAt     *time.Time `json:"expired_at"`
+	Scope         string     `json:"scope"` // inference (default) or management
 }
 
 func CreateApiKey(c *gin.Context) {
@@ -61,12 +62,30 @@ func CreateApiKey(c *gin.Context) {
 		return
 	}
 
+	if req.Scope == "" {
+		req.Scope = model.ApiKeyScopeInference
+	}
+	if !model.IsValidApiKeyScope(req.Scope) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be inference, management or admin"})
+		return
+	}
+	if req.Scope == model.ApiKeyScopeAdmin {
+		// Only administrators signed in to the console may mint admin keys; a
+		// management key cannot escalate itself
+		user, err := model.GetUserByID(c.GetInt("user_id"))
+		if err != nil || !user.IsAdmin || c.GetString("session_token") == "" {
+			c.JSON(http.StatusForbidden, gin.H{"error": "only administrators can create admin keys, from the console"})
+			return
+		}
+	}
+
 	apiKey := &model.ApiKey{
 		Name:          req.Name,
 		UserID:        c.GetInt("user_id"),
 		Key:           model.GenerateApiKey(),
 		LimitMicroUSD: req.LimitMicroUSD,
 		ExpiredAt:     req.ExpiredAt,
+		Scope:         req.Scope,
 	}
 	if err := model.CreateApiKey(apiKey); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

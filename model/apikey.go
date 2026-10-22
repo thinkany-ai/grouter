@@ -11,9 +11,26 @@ import (
 )
 
 var (
+	ErrApiKeyExists        = errors.New("API key already exists")
 	ErrApiKeyExpired       = errors.New("API key has expired")
 	ErrApiKeyLimitExceeded = errors.New("API key spending limit exceeded")
+	ErrApiKeyScope         = errors.New("API key scope does not allow this endpoint")
 )
+
+// API key scopes: inference keys call the /api/v1 model endpoints, management
+// keys call the account API (keys, wallet, logs), and admin keys call the
+// server-to-server user management API (/api/admin). None can do another's
+// job, so a leaked inference key cannot mint keys or redeem codes. Admin keys
+// belong to administrators only and stop working if the owner loses that role.
+const (
+	ApiKeyScopeInference  = "inference"
+	ApiKeyScopeManagement = "management"
+	ApiKeyScopeAdmin      = "admin"
+)
+
+func IsValidApiKeyScope(scope string) bool {
+	return scope == ApiKeyScopeInference || scope == ApiKeyScopeManagement || scope == ApiKeyScopeAdmin
+}
 
 type ApiKey struct {
 	ID            int        `json:"id" gorm:"primaryKey;autoIncrement"`
@@ -24,6 +41,7 @@ type ApiKey struct {
 	Status        int        `json:"status" gorm:"default:1"`                  // 1=enabled, 0=disabled
 	ExpiredAt     *time.Time `json:"expired_at"`                               // nil = never expires
 	LimitMicroUSD int64      `json:"limit_micro_usd" gorm:"default:0"`         // 0 = unlimited
+	Scope         string     `json:"scope" gorm:"size:16;not null;default:inference"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 
@@ -85,13 +103,57 @@ func AuthenticateApiKey(key string) (*ApiKey, error) {
 	if apiKey.ExpiredAt != nil && apiKey.ExpiredAt.Before(time.Now()) {
 		return nil, ErrApiKeyExpired
 	}
+	// A disabled user's keys stop working along with their sign-in
+	var active int64
+	if err := DB.Model(&User{}).Where("id = ? AND status = 1", apiKey.UserID).Count(&active).Error; err != nil {
+		return nil, err
+	}
+	if active == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
 	return &apiKey, nil
+}
+
+// AuthenticateManagementApiKey resolves a key for the account API; it skips
+// the spending checks because managing an account must work at zero balance.
+func AuthenticateManagementApiKey(key string) (*ApiKey, error) {
+	apiKey, err := AuthenticateApiKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey.Scope != ApiKeyScopeManagement {
+		return nil, ErrApiKeyScope
+	}
+	return apiKey, nil
+}
+
+// AuthenticateAdminApiKey resolves a key for the user management API: an
+// admin-scope key whose owner is still an active administrator.
+func AuthenticateAdminApiKey(key string) (*ApiKey, error) {
+	apiKey, err := AuthenticateApiKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey.Scope != ApiKeyScopeAdmin {
+		return nil, ErrApiKeyScope
+	}
+	var admins int64
+	if err := DB.Model(&User{}).Where("id = ? AND is_admin", apiKey.UserID).Count(&admins).Error; err != nil {
+		return nil, err
+	}
+	if admins == 0 {
+		return nil, ErrApiKeyScope
+	}
+	return apiKey, nil
 }
 
 func ValidateApiKey(key string) (*ApiKey, error) {
 	apiKey, err := AuthenticateApiKey(key)
 	if err != nil {
 		return nil, err
+	}
+	if apiKey.Scope == ApiKeyScopeManagement || apiKey.Scope == ApiKeyScopeAdmin {
+		return nil, ErrApiKeyScope
 	}
 	if apiKey.LimitMicroUSD > 0 {
 		var spent int64
@@ -165,6 +227,19 @@ func CreateApiKey(a *ApiKey) error {
 		a.UserID = admin.ID
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		// Encryption uses random nonces, so ciphertext uniqueness alone cannot
+		// prevent importing the same plaintext key for two different users.
+		hash := HashApiKey(a.Key)
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", hash).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&ApiKey{}).Where("key_hash = ? OR key = ?", hash, a.Key).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return ErrApiKeyExists
+		}
 		if err := tx.Create(a).Error; err != nil {
 			return err
 		}
@@ -179,4 +254,9 @@ func UpdateApiKey(a *ApiKey) error {
 
 func DeleteApiKey(id int) error {
 	return DB.Delete(&ApiKey{}, id).Error
+}
+
+// UpdateApiKeySettings leaves the encrypted key and owner untouched.
+func UpdateApiKeySettings(id, userID int, updates map[string]any) error {
+	return DB.Model(&ApiKey{}).Where("id = ? AND user_id = ?", id, userID).Updates(updates).Error
 }

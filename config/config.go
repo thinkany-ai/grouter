@@ -27,6 +27,7 @@ type DatabaseConfig struct {
 type AdminConfig struct {
 	Username string `toml:"username"`
 	Key      string `toml:"key"`
+	Token    string `toml:"token"`
 }
 
 type SecurityConfig struct {
@@ -43,5 +44,11 @@ func Load(path string) error {
 	if err != nil {
 		return err
 	}
-	return toml.Unmarshal(data, &C)
+	if err := toml.Unmarshal(data, &C); err != nil {
+		return err
+	}
+	if token, ok := os.LookupEnv("GROUTER_ADMIN_TOKEN"); ok {
+		C.Admin.Token = token
+	}
+	return nil
 }

@@ -60,7 +60,7 @@ func CreateVideo(c *gin.Context) {
 		return
 	}
 
-	route, err := resolveRoute(req.Model)
+	route, err := resolveRoute(c, req.Model)
 	if err != nil || routeType(route) != model.ModelTypeVideo || len(route.Members) == 0 {
 		mediaError(c, http.StatusNotFound, "no available video provider for model: "+req.Model)
 		return
@@ -373,47 +373,64 @@ func generateVideoThroughRoute(req *VideoRequest, route *model.ModelRoute) (*Vid
 	groups, memberByProvider := buildRouting(route.Members)
 
 	routeErr := &RouteError{}
-	for _, group := range groups {
-		for _, p := range weightedShuffle(group) {
-			adapter, ok := GetProvider(&p).(VideoProvider)
-			if !ok {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{
-					Provider: p.Name,
-					Type:     "unsupported_provider",
-					Message:  fmt.Sprintf("provider %s does not support video generation", p.Name),
-				})
-				continue
-			}
-			atomic := memberByProvider[p.ID].ProviderModel
-			relayReq, variant, errorType, prepareErr := prepareVideoRequest(req, &atomic)
-			if prepareErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: errorType, Message: prepareErr.Error()})
-				continue
-			}
-			sellingPricing, pricingErr := resolveRoutePricing(route, videoPricingContext(relayReq))
-			if pricingErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "selling_price_error", Message: pricingErr.Error()})
-				continue
-			}
-
-			log.Printf("relay: video model=%s mode=%s -> %s provider=%d(%s) priority=%d",
-				req.Model, relayReq.Mode, variant.UpstreamModel, p.ID, p.Name, p.Priority)
-
-			result, err := adapter.GenerateVideo(&p, relayReq)
-			if err != nil {
-				attempt, ok := err.(*UpstreamError)
-				if !ok {
-					attempt = &UpstreamError{Type: "upstream_error", Message: err.Error()}
+	plan := newRoutePlan(route)
+	for _, tier := range plan.tiers() {
+		for _, group := range groups {
+			for _, p := range weightedShuffle(group) {
+				if !plan.admit(tier, p.ID, memberByProvider[p.ID].ProviderModel.ID) {
+					continue
 				}
-				attempt.Provider = p.Name
-				routeErr.Attempts = append(routeErr.Attempts, attempt)
-				log.Printf("relay: video provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
-				continue
+				adapter, ok := GetProvider(&p).(VideoProvider)
+				if !ok {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{
+						Provider: p.Name,
+						Type:     "unsupported_provider",
+						Message:  fmt.Sprintf("provider %s does not support video generation", p.Name),
+					})
+					continue
+				}
+				atomic := memberByProvider[p.ID].ProviderModel
+				relayReq, variant, errorType, prepareErr := prepareVideoRequest(req, &atomic)
+				if prepareErr != nil {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: errorType, Message: prepareErr.Error()})
+					continue
+				}
+				sellingPricing, pricingErr := resolveRoutePricing(route, videoPricingContext(relayReq))
+				if pricingErr != nil {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "selling_price_error", Message: pricingErr.Error()})
+					continue
+				}
+				loses := videoLoses(relayReq, &atomic, route, variant.Pricing, sellingPricing)
+				if skip, blocked := plan.deferLoss(tier, p.ID, loses); skip {
+					if blocked {
+						routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "loss_blocked", Message: (&blockedLossError{provider: p.Name}).Error()})
+					}
+					continue
+				}
+
+				log.Printf("relay: video model=%s mode=%s -> %s provider=%d(%s) priority=%d",
+					req.Model, relayReq.Mode, variant.UpstreamModel, p.ID, p.Name, p.Priority)
+
+				// Media calls are never retried on the same member: an upstream that
+				// already accepted the job would generate (and bill) it twice.
+				result, err := adapter.GenerateVideo(&p, relayReq)
+				recordMemberOutcome(atomic.ID, err)
+				if err != nil {
+					attempt, ok := err.(*UpstreamError)
+					if !ok {
+						attempt = &UpstreamError{Type: "upstream_error", Message: err.Error()}
+					}
+					attempt.Provider = p.Name
+					routeErr.Attempts = append(routeErr.Attempts, attempt)
+					log.Printf("relay: video provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
+					continue
+				}
+				result.Pricing = variant.Pricing
+				result.SellingPricing = sellingPricing
+				result.UpstreamModel = variant.UpstreamModel
+				result.LossRouted = loses
+				return result, &p, &atomic, nil
 			}
-			result.Pricing = variant.Pricing
-			result.SellingPricing = sellingPricing
-			result.UpstreamModel = variant.UpstreamModel
-			return result, &p, &atomic, nil
 		}
 	}
 
@@ -427,11 +444,14 @@ func preflightVideoRequest(req *VideoRequest, route *model.ModelRoute) error {
 	routeErr := &RouteError{}
 	for i := range route.Members {
 		atomic := &route.Members[i].ProviderModel
-		relayReq, _, errorType, err := prepareVideoRequest(req, atomic)
+		relayReq, variant, errorType, err := prepareVideoRequest(req, atomic)
 		if err == nil {
-			_, err = resolveRoutePricing(route, videoPricingContext(relayReq))
+			var selling *resolvedPricing
+			selling, err = resolveRoutePricing(route, videoPricingContext(relayReq))
 			if err != nil {
 				errorType = "selling_price_error"
+			} else if route.BlockLossRouting && videoLoses(relayReq, atomic, route, variant.Pricing, selling) {
+				err, errorType = &blockedLossError{provider: atomic.Provider.Name}, "loss_blocked"
 			}
 		}
 		if err == nil {
@@ -910,6 +930,7 @@ func logVideoCall(req VideoRequest, p *model.Provider, atomic *model.ProviderMod
 		CallType:                    model.ModelTypeVideo,
 		RequestID:                   requestID,
 		ProviderID:                  p.ID,
+		ProviderModelID:             atomic.ID,
 		ProviderName:                p.Name,
 		ApiKeyID:                    toInt(apiKeyID),
 		ApiKeyName:                  toString(apiKeyName),
@@ -923,6 +944,7 @@ func logVideoCall(req VideoRequest, p *model.Provider, atomic *model.ProviderMod
 		DurationMs:                  time.Since(start).Milliseconds(),
 		Status:                      "success",
 		MarkupBPS:                   int(routeMarkupBPS(route)),
+		LossRouted:                  result.LossRouted,
 	}
 	if entry.UpstreamModel == "" {
 		entry.UpstreamModel = atomic.UpstreamModel

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/grouter/grouter/model"
@@ -38,20 +39,38 @@ func GetProvider(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": p.Safe()})
 }
 
+// ProviderTestOutcome is the console's in-dialog connectivity test, recorded
+// on save so the provider list shows it without testing upstream again.
+type ProviderTestOutcome struct {
+	Success   bool   `json:"success"`
+	LatencyMs int64  `json:"latency_ms"`
+	Error     string `json:"error"`
+}
+
+func recordTestOutcome(p *model.Provider, outcome *ProviderTestOutcome) error {
+	if outcome == nil {
+		return nil
+	}
+	return model.RecordProviderTest(p, time.Now(), outcome.Success, outcome.LatencyMs, outcome.Error)
+}
+
 type CreateProviderRequest struct {
-	Name                     string   `json:"name" binding:"required"`
-	DisplayName              string   `json:"display_name"`
-	Type                     int      `json:"type" binding:"required"`
-	APIType                  string   `json:"api_type"`
-	Key                      string   `json:"key"`
-	BaseURL                  string   `json:"base_url"`
-	Models                   []string `json:"models"`
-	Priority                 int      `json:"priority"`
-	Weight                   int      `json:"weight"`
-	OpenRouterOrder          []string `json:"openrouter_order"`
-	OpenRouterOnly           []string `json:"openrouter_only"`
-	OpenRouterIgnore         []string `json:"openrouter_ignore"`
-	OpenRouterAllowFallbacks *bool    `json:"openrouter_allow_fallbacks"`
+	Name                     string               `json:"name" binding:"required"`
+	DisplayName              string               `json:"display_name"`
+	Type                     int                  `json:"type" binding:"required"`
+	APIType                  string               `json:"api_type"`
+	Key                      string               `json:"key"`
+	BaseURL                  string               `json:"base_url"`
+	Models                   []string             `json:"models"`
+	TestModel                string               `json:"test_model"`
+	TestModelType            string               `json:"test_model_type"`
+	Priority                 int                  `json:"priority"`
+	Weight                   int                  `json:"weight"`
+	OpenRouterOrder          []string             `json:"openrouter_order"`
+	OpenRouterOnly           []string             `json:"openrouter_only"`
+	OpenRouterIgnore         []string             `json:"openrouter_ignore"`
+	OpenRouterAllowFallbacks *bool                `json:"openrouter_allow_fallbacks"`
+	TestResult               *ProviderTestOutcome `json:"test_result"`
 }
 
 func CreateProvider(c *gin.Context) {
@@ -61,19 +80,15 @@ func CreateProvider(c *gin.Context) {
 		return
 	}
 	if !model.IsModelProviderType(req.Type) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "service endpoints must be configured in the Services tab"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported model provider type"})
 		return
 	}
-	if req.Type != model.ProviderTypeSearXNG && strings.TrimSpace(req.Key) == "" {
+	if strings.TrimSpace(req.Key) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
 		return
 	}
-	if req.Type == model.ProviderTypeSearXNG && strings.TrimSpace(req.BaseURL) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
-		return
-	}
-	if (req.Type == model.ProviderTypeCFSandbox || req.Type == model.ProviderTypeBoxLite) && strings.TrimSpace(req.BaseURL) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for this remote runtime provider"})
+	if err := model.ValidateProviderName(req.Name, 0); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -83,13 +98,15 @@ func CreateProvider(c *gin.Context) {
 	}
 
 	p := &model.Provider{
-		Name:                     req.Name,
+		Name:                     strings.TrimSpace(req.Name),
 		DisplayName:              req.DisplayName,
 		Type:                     req.Type,
 		APIType:                  apiType,
 		Key:                      req.Key,
 		BaseURL:                  req.BaseURL,
 		Models:                   req.Models,
+		TestModel:                strings.TrimSpace(req.TestModel),
+		TestModelType:            req.TestModelType,
 		Priority:                 req.Priority,
 		Weight:                   req.Weight,
 		OpenRouterOrder:          req.OpenRouterOrder,
@@ -105,24 +122,31 @@ func CreateProvider(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	if err := recordTestOutcome(p, req.TestResult); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"data": p.Safe()})
 }
 
 type UpdateProviderRequest struct {
-	Name                     *string  `json:"name"`
-	DisplayName              *string  `json:"display_name"`
-	Type                     *int     `json:"type"`
-	APIType                  *string  `json:"api_type"`
-	Key                      *string  `json:"key"`
-	BaseURL                  *string  `json:"base_url"`
-	Models                   []string `json:"models"`
-	Status                   *int     `json:"status"`
-	Priority                 *int     `json:"priority"`
-	Weight                   *int     `json:"weight"`
-	OpenRouterOrder          []string `json:"openrouter_order"`
-	OpenRouterOnly           []string `json:"openrouter_only"`
-	OpenRouterIgnore         []string `json:"openrouter_ignore"`
-	OpenRouterAllowFallbacks *bool    `json:"openrouter_allow_fallbacks"`
+	Name                     *string              `json:"name"`
+	DisplayName              *string              `json:"display_name"`
+	Type                     *int                 `json:"type"`
+	APIType                  *string              `json:"api_type"`
+	Key                      *string              `json:"key"`
+	BaseURL                  *string              `json:"base_url"`
+	Models                   []string             `json:"models"`
+	TestModel                *string              `json:"test_model"`
+	TestModelType            *string              `json:"test_model_type"`
+	Status                   *int                 `json:"status"`
+	Priority                 *int                 `json:"priority"`
+	Weight                   *int                 `json:"weight"`
+	OpenRouterOrder          []string             `json:"openrouter_order"`
+	OpenRouterOnly           []string             `json:"openrouter_only"`
+	OpenRouterIgnore         []string             `json:"openrouter_ignore"`
+	OpenRouterAllowFallbacks *bool                `json:"openrouter_allow_fallbacks"`
+	TestResult               *ProviderTestOutcome `json:"test_result"`
 }
 
 func UpdateProvider(c *gin.Context) {
@@ -144,7 +168,12 @@ func UpdateProvider(c *gin.Context) {
 	}
 
 	if req.Name != nil {
-		p.Name = *req.Name
+		// Renaming changes every "provider/model" id of this provider's models
+		if err := model.ValidateProviderName(*req.Name, p.ID); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		p.Name = strings.TrimSpace(*req.Name)
 	}
 	if req.DisplayName != nil {
 		p.DisplayName = *req.DisplayName
@@ -153,7 +182,7 @@ func UpdateProvider(c *gin.Context) {
 		p.Type = *req.Type
 	}
 	if !model.IsModelProviderType(p.Type) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "service endpoints must be configured in the Services tab"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported model provider type"})
 		return
 	}
 	if req.APIType != nil {
@@ -167,6 +196,12 @@ func UpdateProvider(c *gin.Context) {
 	}
 	if req.Models != nil {
 		p.Models = req.Models
+	}
+	if req.TestModel != nil {
+		p.TestModel = strings.TrimSpace(*req.TestModel)
+	}
+	if req.TestModelType != nil {
+		p.TestModelType = *req.TestModelType
 	}
 	if req.Status != nil {
 		p.Status = *req.Status
@@ -189,16 +224,8 @@ func UpdateProvider(c *gin.Context) {
 	if req.OpenRouterAllowFallbacks != nil {
 		p.OpenRouterAllowFallbacks = req.OpenRouterAllowFallbacks
 	}
-	if p.Type != model.ProviderTypeSearXNG && strings.TrimSpace(p.Key) == "" {
+	if strings.TrimSpace(p.Key) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
-		return
-	}
-	if p.Type == model.ProviderTypeSearXNG && strings.TrimSpace(p.BaseURL) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
-		return
-	}
-	if (p.Type == model.ProviderTypeCFSandbox || p.Type == model.ProviderTypeBoxLite) && strings.TrimSpace(p.BaseURL) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for this remote runtime provider"})
 		return
 	}
 
@@ -212,6 +239,10 @@ func UpdateProvider(c *gin.Context) {
 			return
 		}
 	}
+	if err := recordTestOutcome(p, req.TestResult); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"data": p.Safe()})
 }
 
@@ -219,15 +250,6 @@ func DeleteProvider(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
-		return
-	}
-	active, err := model.ProviderHasActiveRuntimeSessions(id)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if active {
-		c.JSON(http.StatusConflict, gin.H{"error": "provider has active sandbox or browser sessions"})
 		return
 	}
 	if err := model.DeleteProvider(id); err != nil {

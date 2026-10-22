@@ -11,31 +11,23 @@ import (
 
 // Provider types
 const (
-	ProviderTypeOpenAI      = 1
-	ProviderTypeAnthropic   = 2
-	ProviderTypeAzure       = 3
-	ProviderTypeGemini      = 4
-	ProviderTypeCustom      = 5
-	ProviderTypeOpenRouter  = 6
-	ProviderTypeFal         = 7
-	ProviderTypeDeepSeek    = 8
-	ProviderTypeMiniMax     = 9
-	ProviderTypeGLM         = 10
-	ProviderTypeKie         = 11
-	ProviderTypeAPIMart     = 12
-	ProviderTypeReplicate   = 13
-	ProviderTypeElevenLabs  = 14
-	ProviderTypeTavily      = 15
-	ProviderTypeExa         = 16
-	ProviderTypeSearXNG     = 17
-	ProviderTypeBrowserbase = 18
-	ProviderTypeE2B         = 19
-	ProviderTypeCFSandbox   = 20
-	ProviderTypeBoxLite     = 21
+	ProviderTypeOpenAI     = 1
+	ProviderTypeAnthropic  = 2
+	ProviderTypeAzure      = 3
+	ProviderTypeGemini     = 4
+	ProviderTypeCustom     = 5
+	ProviderTypeOpenRouter = 6
+	ProviderTypeFal        = 7
+	ProviderTypeDeepSeek   = 8
+	ProviderTypeMiniMax    = 9
+	ProviderTypeGLM        = 10
+	ProviderTypeKie        = 11
+	ProviderTypeAPIMart    = 12
+	ProviderTypeReplicate  = 13
+	ProviderTypeElevenLabs = 14
 )
 
-// IsModelProviderType reports whether a legacy provider kind belongs in the
-// model catalog. Types 15+ are retained only for migrating older service data.
+// IsModelProviderType reports whether a provider kind belongs in the model catalog.
 func IsModelProviderType(providerType int) bool {
 	return providerType >= ProviderTypeOpenAI && providerType <= ProviderTypeElevenLabs
 }
@@ -52,17 +44,24 @@ type Provider struct {
 	ID int `json:"id" gorm:"primaryKey;autoIncrement"`
 	// UserID is the owner; 0 = platform (admin-managed). Future BYOK users
 	// bring their own upstream keys as user-owned providers.
-	UserID                   int            `json:"user_id" gorm:"not null;default:0;index"`
-	Name                     string         `json:"name" gorm:"size:128;not null"`
-	DisplayName              string         `json:"display_name" gorm:"size:255"`           // optional human-friendly label
-	Type                     int            `json:"type" gorm:"not null"`                   // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom
-	APIType                  string         `json:"api_type" gorm:"size:32;default:openai"` // "openai" or "anthropic"
-	Key                      string         `json:"-" gorm:"size:1024;not null"`            // provider API key, encrypted at rest when security.encryption_key is set
-	BaseURL                  string         `json:"base_url" gorm:"size:512"`               // custom base URL
-	Models                   pq.StringArray `json:"models" gorm:"type:text[]"`              // "display_name:model_id" or "model_id"
-	Status                   int            `json:"status" gorm:"default:1"`                // 1=enabled, 0=disabled
-	Priority                 int            `json:"priority" gorm:"default:0"`              // higher = preferred
-	Weight                   int            `json:"weight" gorm:"default:1"`                // load balancing weight
+	UserID        int            `json:"user_id" gorm:"not null;default:0;index"`
+	Name          string         `json:"name" gorm:"size:128;not null"`
+	DisplayName   string         `json:"display_name" gorm:"size:255"`           // optional human-friendly label
+	Type          int            `json:"type" gorm:"not null"`                   // 1=OpenAI, 2=Anthropic, 3=Azure, 4=Gemini, 5=Custom
+	APIType       string         `json:"api_type" gorm:"size:32;default:openai"` // "openai" or "anthropic"
+	Key           string         `json:"-" gorm:"size:1024;not null"`            // provider API key, encrypted at rest when security.encryption_key is set
+	BaseURL       string         `json:"base_url" gorm:"size:512"`               // custom base URL
+	Models        pq.StringArray `json:"models" gorm:"type:text[]"`              // "display_name:model_id" or "model_id"
+	TestModel     string         `json:"test_model" gorm:"size:255"`             // model id used by the console connectivity test
+	TestModelType string         `json:"test_model_type" gorm:"size:32"`         // model type of TestModel; empty = guess from the provider
+	// Outcome of the most recent one-click connectivity test from the console
+	LastTestAt               *time.Time     `json:"last_test_at"`
+	LastTestOK               bool           `json:"last_test_ok" gorm:"not null;default:false"`
+	LastTestLatencyMs        int64          `json:"last_test_latency_ms" gorm:"not null;default:0"`
+	LastTestError            string         `json:"last_test_error" gorm:"size:1024"`
+	Status                   int            `json:"status" gorm:"default:1"`   // 1=enabled, 0=disabled
+	Priority                 int            `json:"priority" gorm:"default:0"` // higher = preferred
+	Weight                   int            `json:"weight" gorm:"default:1"`   // load balancing weight
 	OpenRouterOrder          pq.StringArray `json:"openrouter_order" gorm:"type:text[]"`
 	OpenRouterOnly           pq.StringArray `json:"openrouter_only" gorm:"type:text[]"`
 	OpenRouterIgnore         pq.StringArray `json:"openrouter_ignore" gorm:"type:text[]"`
@@ -145,7 +144,7 @@ func GetProviderByID(id int) (*Provider, error) {
 
 func GetAllProviders() ([]Provider, error) {
 	var providers []Provider
-	err := DB.Order("id ASC").Find(&providers).Error
+	err := DB.Order("id DESC").Find(&providers).Error
 	return providers, err
 }
 
@@ -157,19 +156,41 @@ func UpdateProvider(p *Provider) error {
 	return DB.Save(p).Error
 }
 
-func DeleteProvider(id int) error {
-	return DB.Delete(&Provider{}, id).Error
+// RecordProviderTest stores a connectivity test outcome without touching the
+// rest of the row, so it cannot race with a concurrent configuration edit.
+func RecordProviderTest(p *Provider, at time.Time, ok bool, latencyMs int64, errMsg string) error {
+	if len(errMsg) > 1024 {
+		errMsg = errMsg[:1024]
+	}
+	p.LastTestAt, p.LastTestOK, p.LastTestLatencyMs, p.LastTestError = &at, ok, latencyMs, errMsg
+	return DB.Model(&Provider{}).Where("id = ?", p.ID).Updates(map[string]any{
+		"last_test_at": at, "last_test_ok": ok, "last_test_latency_ms": latencyMs, "last_test_error": errMsg,
+	}).Error
 }
 
-func ProviderHasActiveRuntimeSessions(id int) (bool, error) {
-	var sandboxCount, browserCount int64
-	if err := DB.Model(&SandboxSession{}).Where("provider_id = ? AND status = ?", id, SandboxSessionActive).Count(&sandboxCount).Error; err != nil {
-		return false, err
+// ValidateProviderName checks a platform provider name. It prefixes every
+// directly callable model id ("provider/model"), so it must be unique and
+// cannot itself contain a slash. excludeID skips the provider being renamed.
+func ValidateProviderName(name string, excludeID int) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("name is required")
 	}
-	if err := DB.Model(&BrowserSession{}).Where("provider_id = ? AND status = ?", id, BrowserSessionActive).Count(&browserCount).Error; err != nil {
-		return false, err
+	if strings.Contains(name, "/") {
+		return fmt.Errorf("provider name cannot contain \"/\"")
 	}
-	return sandboxCount+browserCount > 0, nil
+	var count int64
+	if err := DB.Model(&Provider{}).Where("name = ? AND user_id = 0 AND id <> ?", name, excludeID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("a provider named %q already exists", name)
+	}
+	return nil
+}
+
+func DeleteProvider(id int) error {
+	return DB.Delete(&Provider{}, id).Error
 }
 
 func (p *Provider) DefaultBaseURL() string {
@@ -203,22 +224,6 @@ func (p *Provider) DefaultBaseURL() string {
 		return "https://api.replicate.com"
 	case ProviderTypeElevenLabs:
 		return "https://api.elevenlabs.io"
-	case ProviderTypeTavily:
-		return "https://api.tavily.com"
-	case ProviderTypeExa:
-		return "https://api.exa.ai"
-	case ProviderTypeSearXNG:
-		// SearXNG is self-hosted, so there is no meaningful public default.
-		return p.BaseURL
-	case ProviderTypeBrowserbase:
-		return "https://api.browserbase.com"
-	case ProviderTypeE2B:
-		return "https://api.e2b.app"
-	case ProviderTypeCFSandbox, ProviderTypeBoxLite:
-		// Cloudflare Sandbox is reached through the official deployed bridge,
-		// while BoxLite is reached through a remotely deployed REST server.
-		// Neither has a safe account-independent endpoint.
-		return p.BaseURL
 	default:
 		return p.BaseURL
 	}
@@ -234,6 +239,12 @@ type SafeProvider struct {
 	APIType                  string         `json:"api_type"`
 	BaseURL                  string         `json:"base_url"`
 	Models                   pq.StringArray `json:"models"`
+	TestModel                string         `json:"test_model"`
+	TestModelType            string         `json:"test_model_type"`
+	LastTestAt               *time.Time     `json:"last_test_at"`
+	LastTestOK               bool           `json:"last_test_ok"`
+	LastTestLatencyMs        int64          `json:"last_test_latency_ms"`
+	LastTestError            string         `json:"last_test_error"`
 	Status                   int            `json:"status"`
 	Priority                 int            `json:"priority"`
 	Weight                   int            `json:"weight"`
@@ -255,6 +266,12 @@ func (p *Provider) Safe() SafeProvider {
 		APIType:                  p.APIType,
 		BaseURL:                  p.BaseURL,
 		Models:                   p.Models,
+		TestModel:                p.TestModel,
+		TestModelType:            p.TestModelType,
+		LastTestAt:               p.LastTestAt,
+		LastTestOK:               p.LastTestOK,
+		LastTestLatencyMs:        p.LastTestLatencyMs,
+		LastTestError:            p.LastTestError,
 		Status:                   p.Status,
 		Priority:                 p.Priority,
 		Weight:                   p.Weight,
@@ -297,20 +314,6 @@ func ProviderTypeName(t int) string {
 		return "Replicate"
 	case ProviderTypeElevenLabs:
 		return "ElevenLabs"
-	case ProviderTypeTavily:
-		return "Tavily"
-	case ProviderTypeExa:
-		return "Exa"
-	case ProviderTypeSearXNG:
-		return "SearXNG"
-	case ProviderTypeBrowserbase:
-		return "Browserbase"
-	case ProviderTypeE2B:
-		return "E2B"
-	case ProviderTypeCFSandbox:
-		return "Cloudflare Sandbox"
-	case ProviderTypeBoxLite:
-		return "BoxLite Server"
 	default:
 		return "Unknown"
 	}

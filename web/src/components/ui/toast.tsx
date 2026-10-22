@@ -62,7 +62,9 @@ export function Toaster() {
   if (toasts.length === 0) return null
 
   return createPortal(
-    <div className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2">
+    // Top-center stack, newest first; the container ignores pointer events so
+    // it never blocks clicks on the page header underneath.
+    <div className="pointer-events-none fixed left-1/2 top-4 z-[100] flex w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 flex-col-reverse gap-2">
       {toasts.map((toast) => (
         <div
           key={toast.id}

@@ -1,9 +1,9 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,9 +20,7 @@ type TestProviderRequest struct {
 	ProviderID               int      `json:"provider_id"` // use stored key when Key is empty
 	BaseURL                  string   `json:"base_url"`
 	Models                   []string `json:"models"`
-	ModelType                string   `json:"model_type"`   // includes search, fetch, sandbox, and browser services
-	RuntimeType              string   `json:"runtime_type"` // deprecated sandbox-provider test alias
-	RuntimeRef               string   `json:"runtime_ref"`
+	ModelType                string   `json:"model_type"` // chat, image, video, audio, or music
 	OpenRouterOrder          []string `json:"openrouter_order"`
 	OpenRouterOnly           []string `json:"openrouter_only"`
 	OpenRouterIgnore         []string `json:"openrouter_ignore"`
@@ -53,51 +51,12 @@ func TestProvider(c *gin.Context) {
 			req.Key = stored.Key
 		}
 	}
-	if req.Key == "" && req.Type != model.ProviderTypeSearXNG {
+	if !model.IsModelProviderType(req.Type) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported model provider type"})
+		return
+	}
+	if req.Key == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
-		return
-	}
-	if req.Type == model.ProviderTypeSearXNG && strings.TrimSpace(req.BaseURL) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for SearXNG"})
-		return
-	}
-	if (req.Type == model.ProviderTypeCFSandbox || req.Type == model.ProviderTypeBoxLite) && strings.TrimSpace(req.BaseURL) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url is required for this remote runtime provider"})
-		return
-	}
-	if req.RuntimeType != "" && req.ModelType == "" {
-		req.ModelType = req.RuntimeType
-	}
-	if req.ModelType == model.ModelTypeSandbox {
-		if req.RuntimeType != "" && req.RuntimeType != model.ModelTypeSandbox {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid runtime_type: " + req.RuntimeType})
-			return
-		}
-		runtimeRef := strings.TrimSpace(req.RuntimeRef)
-		if runtimeRef == "" && len(req.Models) > 0 {
-			runtimeRef = model.ExtractModelID(req.Models[0])
-		}
-		p := &model.Provider{Type: req.Type, APIType: req.APIType, Key: req.Key, BaseURL: req.BaseURL}
-		adapter, ok := relay.GetSandboxProvider(p)
-		if !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "provider does not support cloud sandboxes"})
-			return
-		}
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
-		defer cancel()
-		sandbox, err := adapter.Create(ctx, p, &relay.SandboxCreateSpec{RuntimeRef: runtimeRef, TimeoutSeconds: 60})
-		result := ModelTestResult{Model: runtimeRef, Success: err == nil}
-		if err != nil {
-			result.Error = err.Error()
-		} else if closeErr := adapter.Close(ctx, p, sandbox.ID, sandbox.Secret); closeErr != nil {
-			result.Success = false
-			result.Error = "sandbox created but could not be released: " + closeErr.Error()
-		}
-		passed := 0
-		if result.Success {
-			passed = 1
-		}
-		c.JSON(http.StatusOK, gin.H{"results": []ModelTestResult{result}, "total": 1, "passed": passed, "failed": 1 - passed})
 		return
 	}
 	if len(req.Models) == 0 {
@@ -130,6 +89,7 @@ func TestProvider(c *gin.Context) {
 
 	provider := relay.GetProvider(p)
 
+	start := time.Now()
 	var wg sync.WaitGroup
 	results := make([]ModelTestResult, len(req.Models))
 
@@ -174,82 +134,127 @@ func TestProvider(c *gin.Context) {
 		"total":   len(results),
 		"passed":  passed,
 		"failed":  len(failed),
+		// wall time of the whole run; with one model it is that model's latency
+		"latency_ms": time.Since(start).Milliseconds(),
 	})
+}
+
+// SavedProviderTestRequest optionally supplies the console's preset test
+// model for providers saved before they had one of their own.
+type SavedProviderTestRequest struct {
+	FallbackTestModel     string `json:"fallback_test_model"`
+	FallbackTestModelType string `json:"fallback_test_model_type"`
+}
+
+// TestSavedProvider runs the one-click connectivity test from the provider
+// list: the stored configuration against its saved test model. The outcome,
+// including configuration problems, is persisted so the list can show each
+// provider's last known health.
+func TestSavedProvider(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	p, err := model.GetProviderByID(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "provider not found"})
+		return
+	}
+	var req SavedProviderTestRequest
+	_ = c.ShouldBindJSON(&req) // the body is optional
+
+	testModel, modelType := strings.TrimSpace(p.TestModel), p.TestModelType
+	if testModel == "" && len(p.Models) > 0 {
+		testModel = model.ExtractModelID(p.Models[0])
+	}
+	if testModel == "" {
+		testModel = strings.TrimSpace(req.FallbackTestModel)
+		if modelType == "" {
+			modelType = req.FallbackTestModelType
+		}
+	}
+	if modelType == "" {
+		modelType = model.ModelTypeChat
+		if p.APIType == model.APITypeOther || p.APIType == model.APITypeOpenAIImage {
+			modelType = model.ModelTypeImage
+		}
+	}
+
+	start := time.Now()
+	var warning string
+	var testErr error
+	switch {
+	case testModel == "":
+		testErr = fmt.Errorf("no test model configured; edit the provider to set one")
+	case !model.IsValidModelType(modelType):
+		testErr = fmt.Errorf("invalid test model type: %s", modelType)
+	default:
+		warning, testErr = runModelTest(relay.GetProvider(p), p, testModel, modelType)
+	}
+	latency := time.Since(start).Milliseconds()
+	result := ModelTestResult{Model: testModel, Success: testErr == nil, Warning: warning}
+	if testErr != nil {
+		result.Error = testErr.Error()
+	}
+	if err := model.RecordProviderTest(p, start, result.Success, latency, result.Error); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"result": result, "latency_ms": latency, "data": p.Safe()})
+}
+
+// TestSavedProviderModel runs the one-click connectivity test from the model
+// list: the model's default request variant through its provider. The
+// outcome, including configuration problems, is persisted on the model.
+func TestSavedProviderModel(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	m, err := model.GetProviderModelByID(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "model not found"})
+		return
+	}
+	modelType := m.ModelType
+	if modelType == "" {
+		modelType = model.ModelTypeChat
+	}
+	upstream := m.TestUpstreamModel()
+
+	start := time.Now()
+	var warning string
+	var testErr error
+	switch {
+	case m.Provider.ID == 0:
+		testErr = fmt.Errorf("provider not found")
+	case upstream == "":
+		testErr = fmt.Errorf("no upstream model configured")
+	default:
+		warning, testErr = runModelTest(relay.GetProvider(&m.Provider), &m.Provider, upstream, modelType)
+	}
+	latency := time.Since(start).Milliseconds()
+	result := ModelTestResult{Model: upstream, Success: testErr == nil, Warning: warning}
+	if testErr != nil {
+		result.Error = testErr.Error()
+	}
+	if result.Success {
+		// A passing test is proof enough to put a tripped member back in rotation
+		relay.RecordMemberSuccess(m.ID)
+	}
+	if err := model.RecordProviderModelTest(m, start, result.Success, latency, result.Error); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"result": result, "latency_ms": latency, "data": m})
 }
 
 // runModelTest sends the smallest possible request that proves the provider
 // serves the model, and returns a warning for anything odd but non-fatal.
 // Image tests trigger a real 1-image generation, which may incur upstream cost.
 func runModelTest(provider relay.Provider, p *model.Provider, modelID, modelType string) (string, error) {
-	if modelType == model.ModelTypeSandbox {
-		adapter, ok := relay.GetSandboxProvider(p)
-		if !ok {
-			return "", fmt.Errorf("provider type %s does not support cloud sandboxes", model.ProviderTypeName(p.Type))
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		sandbox, err := adapter.Create(ctx, p, &relay.SandboxCreateSpec{RuntimeRef: modelID, TimeoutSeconds: 60})
-		if err != nil {
-			return "", err
-		}
-		if err := adapter.Close(ctx, p, sandbox.ID, sandbox.Secret); err != nil {
-			return "", fmt.Errorf("sandbox created but could not be released: %w", err)
-		}
-		return "", nil
-	}
-
-	if modelType == model.ModelTypeBrowser {
-		browser, ok := provider.(relay.CloudBrowserProvider)
-		if !ok {
-			return "", fmt.Errorf("provider type %s does not support cloud browser sessions", model.ProviderTypeName(p.Type))
-		}
-		session, err := browser.CreateBrowserSession(context.Background(), p, &relay.CloudBrowserCreateRequest{
-			TimeoutSeconds: 60, ViewportWidth: 800, ViewportHeight: 600,
-		})
-		if err != nil {
-			return "", err
-		}
-		if err := browser.ReleaseBrowserSession(context.Background(), p, session.ID, session.ProjectID); err != nil {
-			return "", fmt.Errorf("session created but could not be released: %w", err)
-		}
-		if session.ConnectURL == "" {
-			return "", fmt.Errorf("upstream returned no cloud browser connection URL")
-		}
-		return "", nil
-	}
-
-	if modelType == model.ModelTypeSearch {
-		search, ok := provider.(relay.WebSearchProvider)
-		if !ok {
-			return "", fmt.Errorf("provider type %s does not support web search", model.ProviderTypeName(p.Type))
-		}
-		maxResults := 1
-		result, err := search.Search(context.Background(), p, &relay.WebSearchRequest{Model: modelID, Query: "gRouter", MaxResults: &maxResults})
-		if err != nil {
-			return "", err
-		}
-		if result == nil || len(result.Results) == 0 {
-			return "", fmt.Errorf("upstream returned no search results")
-		}
-		return "", nil
-	}
-
-	if modelType == model.ModelTypeFetch {
-		fetch, ok := provider.(relay.WebFetchProvider)
-		if !ok {
-			return "", fmt.Errorf("provider type %s does not support web fetch", model.ProviderTypeName(p.Type))
-		}
-		maxCharacters := 512
-		result, err := fetch.Fetch(context.Background(), p, &relay.WebFetchRequest{Model: modelID, URLs: []string{"https://example.com"}, MaxCharacters: &maxCharacters})
-		if err != nil {
-			return "", err
-		}
-		if result == nil || len(result.Results) == 0 {
-			return "", fmt.Errorf("upstream returned no fetched pages")
-		}
-		return "", nil
-	}
-
 	if modelType == model.ModelTypeAudio || modelType == model.ModelTypeMusic {
 		return runMediaModelTest(provider, p, modelID, modelType)
 	}

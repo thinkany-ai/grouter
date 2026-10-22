@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +19,32 @@ type Setting struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-const settingKeyStorage = "storage"
+const (
+	settingKeyStorage          = "storage"
+	settingKeyDefaultUserGroup = "default_user_group_id"
+)
+
+// GetDefaultUserGroupID returns the group new users join when created
+// without one; 0 means they stay ungrouped.
+func GetDefaultUserGroupID() (int, error) {
+	raw, err := getSetting(settingKeyDefaultUserGroup)
+	if err != nil || raw == "" {
+		return 0, err
+	}
+	id, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, nil
+	}
+	return id, nil
+}
+
+// SetDefaultUserGroupID makes a group the default for new users; 0 clears it.
+func SetDefaultUserGroupID(id int) error {
+	if id == 0 {
+		return saveSetting(settingKeyDefaultUserGroup, "")
+	}
+	return saveSetting(settingKeyDefaultUserGroup, strconv.Itoa(id))
+}
 
 // StorageConfig is the S3-compatible object storage used to rehost generated
 // images. A config is considered enabled when Endpoint and Bucket are set.

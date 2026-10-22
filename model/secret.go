@@ -71,10 +71,8 @@ func migrateSecretEncryption() error {
 		DB.Model(&Provider{}).Where("key LIKE ?", secretPrefix+"%").Count(&encrypted)
 		var encryptedKeys int64
 		DB.Model(&ApiKey{}).Where("key LIKE ?", secretPrefix+"%").Count(&encryptedKeys)
-		var encryptedServices int64
-		DB.Model(&Service{}).Where("key LIKE ?", secretPrefix+"%").Count(&encryptedServices)
-		if encrypted+encryptedKeys+encryptedServices > 0 {
-			log.Printf("WARNING: %d stored secrets are encrypted but security.encryption_key is not configured; restore the original key or re-enter the affected provider/API/service keys", encrypted+encryptedKeys+encryptedServices)
+		if encrypted+encryptedKeys > 0 {
+			log.Printf("WARNING: %d stored secrets are encrypted but security.encryption_key is not configured; restore the original key or re-enter the affected provider/API keys", encrypted+encryptedKeys)
 		}
 		return nil
 	}
@@ -100,23 +98,6 @@ func migrateSecretEncryption() error {
 	}
 	if len(providers) > 0 {
 		log.Printf("encrypted %d provider API keys at rest", len(providers))
-	}
-
-	var services []secretRow
-	if err := DB.Raw(`SELECT id, key FROM services WHERE key <> '' AND key NOT LIKE ?`, secretPrefix+"%").Scan(&services).Error; err != nil {
-		return err
-	}
-	for _, r := range services {
-		stored, err := encryptSecret(r.Key)
-		if err != nil {
-			return fmt.Errorf("failed to encrypt service %d key: %w", r.ID, err)
-		}
-		if err := DB.Exec(`UPDATE services SET key = ? WHERE id = ?`, stored, r.ID).Error; err != nil {
-			return err
-		}
-	}
-	if len(services) > 0 {
-		log.Printf("encrypted %d service API keys at rest", len(services))
 	}
 
 	var apiKeys []secretRow

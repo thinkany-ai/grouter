@@ -4,11 +4,13 @@ import {
   type CreateProviderRequest,
   type UpdateProviderRequest,
   type TestProviderResponse,
+  type ProviderTestOutcome,
   listProviders,
   createProvider,
   updateProvider,
   deleteProvider,
   testProvider,
+  testSavedProvider,
 } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -29,9 +31,11 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog"
-import { Badge } from "@/components/ui/badge"
+import { Switch } from "@/components/ui/switch"
 import { DataPagination } from "@/components/data-list-controls"
-import { ModelManagementHeader, type ModelManagementTab } from "@/components/model-management-header"
+import { ModelManagementHeader } from "@/components/model-management-header"
+import { ConnectivityStatus, SelectionCheckbox } from "@/components/connectivity"
+import { formatLatency } from "@/lib/connectivity"
 import { PAGE_SIZE } from "@/lib/pagination"
 import {
   Select,
@@ -54,6 +58,9 @@ import {
   Check,
   Search,
   ChevronsUpDown,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
 } from "lucide-react"
 
 interface ProviderPreset {
@@ -311,15 +318,26 @@ const emptyForm: ChannelFormState = {
   test_model_type: "chat",
 }
 
-interface ProvidersPageProps {
-  activeTab: ModelManagementTab
-  onTabChange: (tab: ModelManagementTab) => void
+type SortKey = "name" | "status" | "connectivity"
+type SortDirection = "asc" | "desc"
+
+// sortValue orders providers ascending: by name, enabled first, and fastest
+// passing test first with failures after; null (never tested) always sorts last.
+function sortValue(channel: Provider, key: SortKey): string | number | null {
+  if (key === "name") return channel.name.toLowerCase()
+  if (key === "status") return channel.status === 1 ? 0 : 1
+  if (!channel.last_test_at) return null
+  return channel.last_test_ok ? channel.last_test_latency_ms : Number.MAX_SAFE_INTEGER
 }
 
-export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageProps) {
+export default function ProvidersPage() {
   const { toast } = useToast()
   const { t } = useI18n()
   const [channels, setChannels] = useState<Provider[]>([])
+  const [togglingIds, setTogglingIds] = useState<Set<number>>(new Set())
+  const [testingIds, setTestingIds] = useState<Set<number>>(new Set())
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [batchTesting, setBatchTesting] = useState(false)
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(1)
 
@@ -338,8 +356,12 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
   const [testing, setTesting] = useState(false)
   const [testResults, setTestResults] = useState<TestProviderResponse | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
+  // the config the dialog test ran against; its result is saved only if unchanged
+  const [testedConfig, setTestedConfig] = useState<string | null>(null)
 
   const [copiedName, setCopiedName] = useState<string | null>(null)
+  const [sortKey, setSortKey] = useState<SortKey | null>(null)
+  const [sortDirection, setSortDirection] = useState<SortDirection>("asc")
   const providerTypeGroups: ProviderTypeGroup[] = [
     ...PROVIDER_TYPE_GROUPS.map((group) => ({
       value: t(group.label),
@@ -414,8 +436,8 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
       api_type: channel.api_type,
       key: "",
       base_url: channel.base_url,
-      test_model: channel.models?.[0] || PROVIDER_PRESETS[channel.type]?.test_model || "",
-      test_model_type: PROVIDER_PRESETS[channel.type]?.test_model_type ?? (channel.api_type === "other" || channel.api_type === "openai-image" ? "image" : "chat"),
+      test_model: channel.test_model || channel.models?.[0] || PROVIDER_PRESETS[channel.type]?.test_model || "",
+      test_model_type: channel.test_model_type || (PROVIDER_PRESETS[channel.type]?.test_model_type ?? (channel.api_type === "other" || channel.api_type === "openai-image" ? "image" : "chat")),
     })
     setTestResults(null)
     setTestError(null)
@@ -425,6 +447,13 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
   const openDeleteDialog = (channel: Provider) => {
     setDeletingChannel(channel)
     setDeleteDialogOpen(true)
+  }
+
+  const testConfigKey = () => JSON.stringify([form.type, form.api_type, form.key, form.base_url, form.test_model.trim(), form.test_model_type])
+  const savedTestResult = (): ProviderTestOutcome | undefined => {
+    const result = testResults?.results[0]
+    if (!result || testedConfig !== testConfigKey()) return undefined
+    return { success: result.success, latency_ms: testResults.latency_ms, error: result.error ?? "" }
   }
 
   const handleSave = async () => {
@@ -442,6 +471,9 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
           type: form.type,
           api_type: form.api_type,
           base_url: form.base_url,
+          test_model: form.test_model.trim(),
+          test_model_type: form.test_model_type,
+          test_result: savedTestResult(),
         }
         if (form.key) {
           req.key = form.key
@@ -461,6 +493,9 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
           api_type: form.api_type,
           key: form.key,
           base_url: form.base_url,
+          test_model: form.test_model.trim(),
+          test_model_type: form.test_model_type,
+          test_result: savedTestResult(),
         }
         await createProvider(req)
         toast({ title: t("Provider created") })
@@ -498,20 +533,94 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
     }
   }
 
+  // Flip the switch immediately and roll back if the update fails, so the
+  // list never reloads (and loses its scroll position) for a status change.
   const handleToggleStatus = async (channel: Provider) => {
     const newStatus = channel.status === 1 ? 0 : 1
+    const setStatus = (status: number) => setChannels((list) => list.map((c) => (c.id === channel.id ? { ...c, status } : c)))
+    const setToggling = (on: boolean) => setTogglingIds((ids) => {
+      const next = new Set(ids)
+      if (on) next.add(channel.id)
+      else next.delete(channel.id)
+      return next
+    })
+    setStatus(newStatus)
+    setToggling(true)
     try {
       await updateProvider(channel.id, { status: newStatus })
       toast({
         title: newStatus === 1 ? t("Provider enabled") : t("Provider disabled"),
       })
-      fetchChannels()
     } catch (err) {
+      setStatus(channel.status)
       toast({
         title: t("Failed to update status"),
         description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
+    } finally {
+      setToggling(false)
+    }
+  }
+
+  // runQuickTest tests one saved provider and reports whether it passed.
+  // Batch runs pass silent and summarize in a single toast instead.
+  const runQuickTest = async (channel: Provider, silent = false): Promise<boolean> => {
+    const setTestingFlag = (on: boolean) => setTestingIds((ids) => {
+      const next = new Set(ids)
+      if (on) next.add(channel.id)
+      else next.delete(channel.id)
+      return next
+    })
+    setTestingFlag(true)
+    try {
+      // Providers saved before test models were stored fall back to the preset
+      const { result, latency_ms, data } = await testSavedProvider(channel.id, PROVIDER_PRESETS[channel.type])
+      setChannels((list) => list.map((c) => (c.id === channel.id ? { ...c, ...data } : c)))
+      if (!silent) {
+        toast(result.success
+          ? { title: t("{name} is reachable", { name: channel.name }), description: `${result.model} · ${formatLatency(latency_ms)}${result.warning ? ` · ${result.warning}` : ""}` }
+          : { title: t("{name} test failed", { name: channel.name }), description: result.error, variant: "destructive" })
+      }
+      return result.success
+    } catch (err) {
+      if (!silent) {
+        toast({ title: t("{name} test failed", { name: channel.name }), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
+      }
+      return false
+    } finally {
+      setTestingFlag(false)
+    }
+  }
+
+  const toggleSelected = (id: number, on: boolean) => setSelectedIds((ids) => {
+    const next = new Set(ids)
+    if (on) next.add(id)
+    else next.delete(id)
+    return next
+  })
+
+  // Tests the selected providers, or selects and tests the current page when
+  // nothing is selected. All tests run in parallel.
+  const handleBatchTest = async () => {
+    let targets = channels.filter((c) => selectedIds.has(c.id))
+    if (targets.length === 0) {
+      targets = visibleChannels
+      setSelectedIds(new Set(targets.map((c) => c.id)))
+    }
+    if (targets.length === 0) return
+    setBatchTesting(true)
+    try {
+      const outcomes = await Promise.all(targets.map((c) => runQuickTest(c, true)))
+      const passed = outcomes.filter(Boolean).length
+      const failed = outcomes.length - passed
+      toast({
+        title: t("Batch test finished"),
+        description: t("{passed} passed, {failed} failed", { passed, failed }),
+        variant: failed > 0 && passed === 0 ? "destructive" : undefined,
+      })
+    } finally {
+      setBatchTesting(false)
     }
   }
 
@@ -540,6 +649,7 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
         model_type: form.test_model_type,
       })
       setTestResults(result)
+      setTestedConfig(testConfigKey())
     } catch (err) {
       setTestError(err instanceof Error ? err.message : t("Test failed"))
     } finally {
@@ -547,40 +657,111 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
     }
   }
 
-  const totalPages = Math.max(1, Math.ceil(channels.length / PAGE_SIZE))
+  const toggleSort = (key: SortKey) => {
+    setPage(1)
+    if (sortKey === key) {
+      setSortDirection((current) => current === "asc" ? "desc" : "asc")
+    } else {
+      setSortKey(key)
+      setSortDirection("asc")
+    }
+  }
+
+  const sortIcon = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="h-3.5 w-3.5 opacity-45" />
+    return sortDirection === "desc"
+      ? <ArrowDown className="h-3.5 w-3.5" />
+      : <ArrowUp className="h-3.5 w-3.5" />
+  }
+
+  const sortedChannels = sortKey ? [...channels].sort((a, b) => {
+    const aValue = sortValue(a, sortKey)
+    const bValue = sortValue(b, sortKey)
+    if (aValue === null && bValue === null) return 0
+    if (aValue === null) return 1
+    if (bValue === null) return -1
+    const result = typeof aValue === "string" ? aValue.localeCompare(bValue as string) : aValue - (bValue as number)
+    return sortDirection === "asc" ? result : -result
+  }) : channels
+  const totalPages = Math.max(1, Math.ceil(sortedChannels.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
-  const visibleChannels = channels.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  const visibleChannels = sortedChannels.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   return (
     <div className="space-y-6">
-      <ModelManagementHeader activeTab={activeTab} loading={loading} onTabChange={onTabChange} onRefresh={fetchChannels} onCreate={openCreateDialog} />
+      <ModelManagementHeader
+        page="providers"
+        loading={loading}
+        onRefresh={fetchChannels}
+        onCreate={openCreateDialog}
+        actions={
+          <Button variant="outline" onClick={handleBatchTest} disabled={batchTesting || loading || channels.length === 0}>
+            {batchTesting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}
+            {selectedIds.size > 0 ? t("Batch test ({count})", { count: selectedIds.size }) : t("Batch test")}
+          </Button>
+        }
+      />
 
       <div className="data-panel"><Table>
           <TableHeader>
             <TableRow>
-              <TableHead>{t("Name")}</TableHead>
-              <TableHead>{t("API Type")}</TableHead>
+              <TableHead className="w-10">
+                <SelectionCheckbox
+                  checked={visibleChannels.length > 0 && visibleChannels.every((c) => selectedIds.has(c.id))}
+                  indeterminate={visibleChannels.some((c) => selectedIds.has(c.id)) && !visibleChannels.every((c) => selectedIds.has(c.id))}
+                  onChange={(on) => setSelectedIds((ids) => {
+                    const next = new Set(ids)
+                    for (const c of visibleChannels) {
+                      if (on) next.add(c.id)
+                      else next.delete(c.id)
+                    }
+                    return next
+                  })}
+                  label={t("Select all on this page")}
+                />
+              </TableHead>
+              <TableHead>
+                <button type="button" className="inline-flex items-center gap-1.5 hover:text-foreground" onClick={() => toggleSort("name")}>
+                  {t("Name")} {sortIcon("name")}
+                </button>
+              </TableHead>
               <TableHead>{t("Base URL")}</TableHead>
-              <TableHead>{t("Status")}</TableHead>
+              <TableHead>
+                <button type="button" className="inline-flex items-center gap-1.5 hover:text-foreground" onClick={() => toggleSort("status")}>
+                  {t("Status")} {sortIcon("status")}
+                </button>
+              </TableHead>
+              <TableHead>
+                <button type="button" className="inline-flex items-center gap-1.5 hover:text-foreground" onClick={() => toggleSort("connectivity")}>
+                  {t("Connectivity")} {sortIcon("connectivity")}
+                </button>
+              </TableHead>
               <TableHead>{t("Actions")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={5} className="h-28 text-center text-muted-foreground">
+                <TableCell colSpan={6} className="h-28 text-center text-muted-foreground">
                   {t("Loading providers…")}
                 </TableCell>
               </TableRow>
             ) : channels.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="h-32 text-center text-muted-foreground">
+                <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
                   {t('No providers yet. Click "Add Provider" to create one.')}
                 </TableCell>
               </TableRow>
             ) : (
             visibleChannels.map((channel) => (
-              <TableRow key={channel.id}>
+              <TableRow key={channel.id} data-state={selectedIds.has(channel.id) ? "selected" : undefined}>
+                <TableCell className="w-10">
+                  <SelectionCheckbox
+                    checked={selectedIds.has(channel.id)}
+                    onChange={(on) => toggleSelected(channel.id, on)}
+                    label={t("Select {name}", { name: channel.name })}
+                  />
+                </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-2">
                     <span className="font-medium">{channel.name}</span>
@@ -592,25 +773,34 @@ export default function ProvidersPage({ activeTab, onTabChange }: ProvidersPageP
                     <div className="mt-0.5 text-xs text-muted-foreground">{channel.display_name}</div>
                   )}
                 </TableCell>
-                <TableCell>{apiTypeLabel(channel.api_type)}</TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">
-                  {channel.base_url || "default"}
+                <TableCell>
+                  <div className="font-mono text-xs text-muted-foreground">{channel.base_url || "default"}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground/70">{t(apiTypeLabel(channel.api_type))}</div>
                 </TableCell>
                 <TableCell>
-                  <button onClick={() => handleToggleStatus(channel)}>
-                    <Badge
-                      className={
-                        channel.status === 1
-                          ? "bg-green-500/15 text-green-700 border-green-500/25 hover:bg-green-500/25 cursor-pointer"
-                          : "bg-gray-500/15 text-gray-500 border-gray-500/25 hover:bg-gray-500/25 cursor-pointer"
-                      }
-                    >
-                      {channel.status === 1 ? t("Enabled") : t("Disabled")}
-                    </Badge>
-                  </button>
+                  <Switch
+                    checked={channel.status === 1}
+                    disabled={togglingIds.has(channel.id)}
+                    onCheckedChange={() => handleToggleStatus(channel)}
+                    aria-label={channel.status === 1 ? t("Enabled") : t("Disabled")}
+                    title={channel.status === 1 ? t("Enabled") : t("Disabled")}
+                  />
+                </TableCell>
+                <TableCell>
+                  <ConnectivityStatus result={channel} testing={testingIds.has(channel.id)} />
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      disabled={testingIds.has(channel.id)}
+                      onClick={() => runQuickTest(channel)}
+                      title={t("Test connectivity")}
+                      aria-label={t("Test connectivity")}
+                    >
+                      {testingIds.has(channel.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <FlaskConical className="h-4 w-4" />}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"

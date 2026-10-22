@@ -114,7 +114,7 @@ func runCommand(ctx context.Context, api *client.Client, command string, args []
 		return api.DoJSON(ctx, http.MethodGet, "/capabilities", nil)
 	case "models":
 		fs := commandFlags(command, stderr)
-		modelType := fs.String("type", "", "filter: chat, image, video, audio, music, search, fetch, sandbox, or browser")
+		modelType := fs.String("type", "", "filter: chat, image, video, audio, or music")
 		if err := fs.Parse(args); err != nil {
 			return nil, err
 		}

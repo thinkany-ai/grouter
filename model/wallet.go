@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 )
 
 var (
+	ErrCreditConflict        = errors.New("idempotency key already used with different credit details")
+	ErrInvalidCredit         = errors.New("invalid credit amount or balance overflow")
 	ErrInsufficientBalance   = errors.New("wallet balance is insufficient")
 	ErrRedemptionCodeInvalid = errors.New("redemption code is invalid")
 	ErrRedemptionCodeUsed    = errors.New("redemption code has already been redeemed")
@@ -43,6 +46,7 @@ type Wallet struct {
 func (Wallet) TableName() string { return "wallets" }
 
 type WalletTransaction struct {
+	CreditRequestKey     *string   `json:"-" gorm:"size:64;uniqueIndex"`
 	ID                   int       `json:"id" gorm:"primaryKey;autoIncrement"`
 	WalletID             int       `json:"wallet_id" gorm:"index;not null"`
 	UserID               int       `json:"user_id" gorm:"index;not null"`
@@ -54,6 +58,8 @@ type WalletTransaction struct {
 	RedemptionCodeID     *int      `json:"redemption_code_id,omitempty" gorm:"uniqueIndex"`
 	Note                 string    `json:"note" gorm:"size:255"`
 	CreatedAt            time.Time `json:"created_at" gorm:"index"`
+	// ApiKeyName is joined in for display; empty when the key was deleted
+	ApiKeyName string `json:"api_key_name,omitempty" gorm:"->;-:migration"`
 }
 
 func (WalletTransaction) TableName() string { return "wallet_transactions" }
@@ -169,20 +175,22 @@ func GetWalletByUserID(userID int) (*Wallet, error) {
 
 func ListWalletTransactions(userID int, filter string, limit, offset int) ([]WalletTransaction, int64, error) {
 	var transactions []WalletTransaction
-	query := DB.Model(&WalletTransaction{}).Where("user_id = ?", userID)
+	query := DB.Model(&WalletTransaction{}).Where("wallet_transactions.user_id = ?", userID)
 	switch filter {
 	case WalletTransactionFilterIncome:
-		query = query.Where("amount_micro_usd > 0")
+		query = query.Where("wallet_transactions.amount_micro_usd > 0")
 	case WalletTransactionFilterExpense:
-		query = query.Where("amount_micro_usd < 0")
+		query = query.Where("wallet_transactions.amount_micro_usd < 0")
 	case WalletTransactionRedemption, WalletTransactionUsage, WalletTransactionAdminCredit:
-		query = query.Where("type = ?", filter)
+		query = query.Where("wallet_transactions.type = ?", filter)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	err := query.Order("id DESC").Limit(limit).Offset(offset).Find(&transactions).Error
+	err := query.Select("wallet_transactions.*, apikeys.name AS api_key_name").
+		Joins("LEFT JOIN apikeys ON apikeys.id = wallet_transactions.api_key_id").
+		Order("wallet_transactions.id DESC").Limit(limit).Offset(offset).Find(&transactions).Error
 	return transactions, total, err
 }
 
@@ -282,6 +290,25 @@ func Redeem(userID int, rawCode string) (*Wallet, error) {
 }
 
 func CreditWallet(userID int, amountMicroUSD int64, note string) (*Wallet, error) {
+	return creditWallet(userID, amountMicroUSD, note, nil)
+}
+
+// CreditWalletOnce serializes credits against the wallet and records the request
+// identity in the same PostgreSQL transaction as the balance and ledger entry.
+func CreditWalletOnce(userID int, amountMicroUSD int64, note, requestKey string) (*Wallet, error) {
+	if strings.TrimSpace(requestKey) == "" {
+		return nil, ErrInvalidCredit
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", userID, requestKey)))
+	key := hex.EncodeToString(sum[:])
+	return creditWallet(userID, amountMicroUSD, note, &key)
+}
+
+func creditWallet(userID int, amountMicroUSD int64, note string, requestKey *string) (*Wallet, error) {
+	if amountMicroUSD <= 0 {
+		return nil, ErrInvalidCredit
+	}
+	note = strings.TrimSpace(note)
 	var result Wallet
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		wallet, err := ensureWallet(tx, userID)
@@ -291,11 +318,29 @@ func CreditWallet(userID int, amountMicroUSD int64, note string) (*Wallet, error
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(wallet, wallet.ID).Error; err != nil {
 			return err
 		}
+		if requestKey != nil {
+			var previous WalletTransaction
+			err := tx.Where("credit_request_key = ?", *requestKey).First(&previous).Error
+			if err == nil {
+				if previous.AmountMicroUSD != amountMicroUSD || previous.Note != note {
+					return ErrCreditConflict
+				}
+				result = *wallet
+				return nil
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if wallet.BalanceMicroUSD > math.MaxInt64-amountMicroUSD {
+			return ErrInvalidCredit
+		}
 		wallet.BalanceMicroUSD += amountMicroUSD
 		if err := tx.Save(wallet).Error; err != nil {
 			return err
 		}
 		if err := tx.Create(&WalletTransaction{
+			CreditRequestKey:     requestKey,
 			WalletID:             wallet.ID,
 			UserID:               userID,
 			Type:                 WalletTransactionAdminCredit,

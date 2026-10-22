@@ -73,7 +73,7 @@ func AnthropicMessages(c *gin.Context) {
 		return
 	}
 
-	route, err := resolveRoute(inbound.Model)
+	route, err := resolveRoute(c, inbound.Model)
 	if err != nil || routeType(route) != model.ModelTypeChat || len(route.Members) == 0 {
 		anthropicError(c, http.StatusNotFound, "not_found_error", "no available provider for model: "+inbound.Model)
 		return
@@ -91,127 +91,148 @@ func AnthropicMessages(c *gin.Context) {
 	}
 
 	var lastErr error
-	for _, group := range groups {
-		ordered := stickyOrder(group, fingerprint)
-		for _, p := range ordered {
-			member := memberByProvider[p.ID]
-			atomic := member.ProviderModel
-			baseConfig := parseExtraParams(atomic.ExtraParams)
-			callerParams := converted.Params
-			if rawParams, ok := rawMap["params"].(map[string]any); ok {
-				callerParams = rawParams
-			}
-			probeReq := *converted
-			probeReq.ExtraParams = mergeRequestParams(baseConfig, callerParams)
-			probeReq.Params = nil
-			context := chatPricingContext(&probeReq)
-			for key, value := range rawMap {
-				if _, alreadyEffective := context[key]; key != "model" && key != "params" && !alreadyEffective {
-					context[key] = value
+	plan := newRoutePlan(route)
+	for _, tier := range plan.tiers() {
+		for _, group := range groups {
+			ordered := stickyOrder(group, fingerprint)
+			for _, p := range ordered {
+				if !plan.admit(tier, p.ID, memberByProvider[p.ID].ProviderModel.ID) {
+					continue
 				}
-			}
-			variant, variantErr := resolveModelRule(&atomic, context, atomic.UpstreamModel, baseConfig)
-			if variantErr != nil {
-				lastErr = variantErr
-				continue
-			}
-			upstreamModel := variant.UpstreamModel
-			extras := variant.ConfiguredParams
-			relayReq := *converted
-			relayReq.Model = upstreamModel
-			relayReq.ExtraParams = mergeRequestParams(extras, callerParams)
-			relayReq.Params = nil
-			pricing := variant.Pricing
-			sellingContext := chatPricingContext(&relayReq)
-			for key, value := range rawMap {
-				if _, alreadyEffective := sellingContext[key]; key != "model" && key != "params" && !alreadyEffective {
-					sellingContext[key] = value
+				member := memberByProvider[p.ID]
+				atomic := member.ProviderModel
+				baseConfig := parseExtraParams(atomic.ExtraParams)
+				callerParams := converted.Params
+				if rawParams, ok := rawMap["params"].(map[string]any); ok {
+					callerParams = rawParams
 				}
-			}
-			sellingPricing, sellingErr := resolveRoutePricing(route, sellingContext)
-			if sellingErr != nil {
-				lastErr = sellingErr
-				continue
-			}
-
-			log.Printf("relay(anthropic): model=%s -> %s provider=%d(%s) api_type=%s priority=%d",
-				inbound.Model, upstreamModel, p.ID, p.Name, p.APIType, p.Priority)
-
-			isAnthropicUpstream := GetProviderAPIType(&p) == model.APITypeAnthropic
-
-			if inbound.Stream {
-				cw := &commitWriter{c: c}
-				var usage *Usage
-				var stopReason string
-				var streamErr error
-				if isAnthropicUpstream {
-					usage, stopReason, streamErr = anthropicPassthroughStream(&p, rawMap, upstreamModel, extras, anthropicVersion, cw, cw.Flush)
-				} else {
-					adapter := &anthropicSSEAdapter{w: cw, flush: cw.Flush, model: inbound.Model}
-					usage, streamErr = GetProvider(&p).Stream(&p, &relayReq, adapter, func() {})
-					if streamErr == nil {
-						adapter.finish(usage)
-						stopReason = adapter.stopReason()
+				probeReq := *converted
+				probeReq.ExtraParams = mergeRequestParams(baseConfig, callerParams)
+				probeReq.Params = nil
+				context := chatPricingContext(&probeReq)
+				for key, value := range rawMap {
+					if _, alreadyEffective := context[key]; key != "model" && key != "params" && !alreadyEffective {
+						context[key] = value
 					}
 				}
-
-				if streamErr != nil {
-					lastErr = streamErr
-					log.Printf("relay(anthropic): provider=%d(%s) failed: %v (committed=%v)", p.ID, p.Name, streamErr, cw.committed)
-					if !cw.committed {
-						continue
+				variant, variantErr := resolveModelRule(&atomic, context, atomic.UpstreamModel, baseConfig)
+				if variantErr != nil {
+					lastErr = variantErr
+					continue
+				}
+				upstreamModel := variant.UpstreamModel
+				extras := variant.ConfiguredParams
+				relayReq := *converted
+				relayReq.Model = upstreamModel
+				relayReq.ExtraParams = mergeRequestParams(extras, callerParams)
+				relayReq.Params = nil
+				pricing := variant.Pricing
+				sellingContext := chatPricingContext(&relayReq)
+				for key, value := range rawMap {
+					if _, alreadyEffective := sellingContext[key]; key != "model" && key != "params" && !alreadyEffective {
+						sellingContext[key] = value
 					}
-					go model.CreateCallLog(&model.CallLog{
-						Model: inbound.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
-						ProviderID: p.ID, ProviderName: p.Name, AppName: appName, AppURL: appURL, Stream: true,
-						RequestID: requestID, FirstTokenMs: cw.firstTokenMs(start),
-						DurationMs: time.Since(start).Milliseconds(),
-						Status:     "error", ErrorMessage: "stream interrupted: " + streamErr.Error(),
-						ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
+				}
+				sellingPricing, sellingErr := resolveRoutePricing(route, sellingContext)
+				if sellingErr != nil {
+					lastErr = sellingErr
+					continue
+				}
+				loses := chatLoses(&relayReq, &atomic, route, pricing, sellingPricing)
+				if skip, blocked := plan.deferLoss(tier, p.ID, loses); skip {
+					if blocked {
+						lastErr = &blockedLossError{provider: p.Name}
+					}
+					continue
+				}
+
+				log.Printf("relay(anthropic): model=%s -> %s provider=%d(%s) api_type=%s priority=%d loss=%v",
+					inbound.Model, upstreamModel, p.ID, p.Name, p.APIType, p.Priority, loses)
+
+				isAnthropicUpstream := GetProviderAPIType(&p) == model.APITypeAnthropic
+
+				if inbound.Stream {
+					cw := &commitWriter{c: c}
+					var usage *Usage
+					var stopReason string
+					streamErr := withRetry(func() (err error) {
+						if isAnthropicUpstream {
+							usage, stopReason, err = anthropicPassthroughStream(&p, rawMap, upstreamModel, extras, anthropicVersion, cw, cw.Flush)
+							return err
+						}
+						adapter := &anthropicSSEAdapter{w: cw, flush: cw.Flush, model: inbound.Model}
+						usage, err = GetProvider(&p).Stream(&p, &relayReq, adapter, func() {})
+						if err == nil {
+							adapter.finish(usage)
+							stopReason = adapter.stopReason()
+						}
+						return err
+					}, func() bool { return !cw.committed })
+					recordMemberOutcome(atomic.ID, streamErr)
+
+					if streamErr != nil {
+						lastErr = streamErr
+						log.Printf("relay(anthropic): provider=%d(%s) failed: %v (committed=%v)", p.ID, p.Name, streamErr, cw.committed)
+						if !cw.committed {
+							continue
+						}
+						go model.CreateCallLog(&model.CallLog{
+							Model: inbound.Model, UpstreamModel: upstreamModel, CallType: model.ModelTypeChat,
+							ProviderID: p.ID, ProviderModelID: atomic.ID, ProviderName: p.Name, AppName: appName, AppURL: appURL, Stream: true,
+							RequestID: requestID, FirstTokenMs: cw.firstTokenMs(start),
+							DurationMs: time.Since(start).Milliseconds(),
+							Status:     "error", ErrorMessage: "stream interrupted: " + streamErr.Error(),
+							ApiKeyID: toInt(apiKeyID), ApiKeyName: toString(apiKeyName),
+						})
+						return
+					}
+
+					cw.Flush()
+					logCall(callLogParams{
+						req: *converted, upstreamModel: upstreamModel, provider: &p,
+						apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
+						requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
+						stream: true, usage: usage, finishReason: stopReason,
+						start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
+						lossRouted: loses,
 					})
 					return
 				}
 
-				cw.Flush()
+				var respBody []byte
+				var usage *Usage
+				var stopReason string
+				sendErr := withRetry(func() (err error) {
+					if isAnthropicUpstream {
+						respBody, usage, stopReason, err = anthropicPassthroughSend(&p, rawMap, upstreamModel, extras, anthropicVersion)
+						return err
+					}
+					var resp *ChatResponse
+					resp, err = GetProvider(&p).Send(&p, &relayReq)
+					if err == nil {
+						respBody, stopReason = openAIResponseToAnthropic(resp, inbound.Model)
+						usage = resp.Usage
+					}
+					return err
+				}, nil)
+				recordMemberOutcome(atomic.ID, sendErr)
+				if sendErr != nil {
+					lastErr = sendErr
+					log.Printf("relay(anthropic): provider=%d(%s) failed: %v, trying next", p.ID, p.Name, sendErr)
+					continue
+				}
+
+				c.Data(http.StatusOK, "application/json", respBody)
 				logCall(callLogParams{
 					req: *converted, upstreamModel: upstreamModel, provider: &p,
 					apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
-					requestID: requestID, firstTokenMs: cw.firstTokenMs(start),
-					stream: true, usage: usage, finishReason: stopReason,
+					requestID: requestID,
+					stream:    false, usage: usage, finishReason: stopReason,
 					start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
+					lossRouted: loses,
 				})
 				return
 			}
-
-			var respBody []byte
-			var usage *Usage
-			var stopReason string
-			var sendErr error
-			if isAnthropicUpstream {
-				respBody, usage, stopReason, sendErr = anthropicPassthroughSend(&p, rawMap, upstreamModel, extras, anthropicVersion)
-			} else {
-				var resp *ChatResponse
-				resp, sendErr = GetProvider(&p).Send(&p, &relayReq)
-				if sendErr == nil {
-					respBody, stopReason = openAIResponseToAnthropic(resp, inbound.Model)
-					usage = resp.Usage
-				}
-			}
-			if sendErr != nil {
-				lastErr = sendErr
-				log.Printf("relay(anthropic): provider=%d(%s) failed: %v, trying next", p.ID, p.Name, sendErr)
-				continue
-			}
-
-			c.Data(http.StatusOK, "application/json", respBody)
-			logCall(callLogParams{
-				req: *converted, upstreamModel: upstreamModel, provider: &p,
-				apiKeyID: apiKeyID, apiKeyName: apiKeyName, appName: appName, appURL: appURL,
-				requestID: requestID,
-				stream:    false, usage: usage, finishReason: stopReason,
-				start: start, atomic: &atomic, route: route, pricing: pricing, sellingPricing: sellingPricing,
-			})
-			return
 		}
 	}
 

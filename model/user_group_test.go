@@ -56,3 +56,20 @@ func TestApplyUserGroupMarkup(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowListPermitsQualifiedNames(t *testing.T) {
+	allowed := map[string]bool{"together/deepseek-v4": true, "legacy-model": true}
+	cases := map[string]bool{
+		"together/deepseek-v4":   true,
+		"openrouter/deepseek-v4": false,
+		"deepseek-v4":            false,
+		// lists saved before qualified ids keep covering their bare names
+		"legacy-model":          true,
+		"together/legacy-model": true,
+	}
+	for name, want := range cases {
+		if got := AllowListPermits(allowed, name); got != want {
+			t.Errorf("AllowListPermits(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

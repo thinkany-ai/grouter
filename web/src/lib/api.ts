@@ -8,6 +8,12 @@ export interface Provider {
   api_type: string // "openai" or "anthropic"
   base_url: string
   models: string[] // ["display_name:model_id"] or ["model_id"]
+  test_model: string
+  test_model_type: string
+  last_test_at: string | null // most recent one-click connectivity test
+  last_test_ok: boolean
+  last_test_latency_ms: number
+  last_test_error: string
   status: number // 1=enabled, 0=disabled
   priority: number
   weight: number
@@ -19,6 +25,12 @@ export interface Provider {
   updated_at: string
 }
 
+export interface ProviderTestOutcome {
+  success: boolean
+  latency_ms: number
+  error: string
+}
+
 export interface CreateProviderRequest {
   name: string
   display_name?: string
@@ -27,12 +39,15 @@ export interface CreateProviderRequest {
   key: string
   base_url?: string
   models?: string[]
+  test_model?: string
+  test_model_type?: string
   priority?: number
   weight?: number
   openrouter_order?: string[]
   openrouter_only?: string[]
   openrouter_ignore?: string[]
   openrouter_allow_fallbacks?: boolean
+  test_result?: ProviderTestOutcome // in-dialog test of this exact config, recorded as the last connectivity check
 }
 
 export interface UpdateProviderRequest {
@@ -43,6 +58,8 @@ export interface UpdateProviderRequest {
   key?: string
   base_url?: string
   models?: string[]
+  test_model?: string
+  test_model_type?: string
   status?: number
   priority?: number
   weight?: number
@@ -50,6 +67,7 @@ export interface UpdateProviderRequest {
   openrouter_only?: string[]
   openrouter_ignore?: string[]
   openrouter_allow_fallbacks?: boolean
+  test_result?: ProviderTestOutcome // in-dialog test of this exact config, recorded as the last connectivity check
 }
 
 export interface ApiKey {
@@ -60,6 +78,7 @@ export interface ApiKey {
   status: number // 1=enabled, 0=disabled
   expired_at: string | null
   limit_micro_usd: number // 0=unlimited
+  scope: ApiKeyScope
   spent_micro_usd: number
   last_used_at: string | null
   wallet_balance_micro_usd: number
@@ -67,10 +86,20 @@ export interface ApiKey {
   updated_at: string
 }
 
+// inference keys call models; management keys call the account API instead
+export type ApiKeyScope = "inference" | "management" | "admin" // admin: user management API, administrators only
+
+// Admins list every user's keys; only the caller's enabled, unexpired
+// inference keys can authenticate requests billed to their own wallet.
+export function isCallableApiKey(key: ApiKey, userID: number | undefined): boolean {
+  return key.user_id === userID && key.scope !== "management" && key.status === 1 && (!key.expired_at || new Date(key.expired_at).getTime() > Date.now())
+}
+
 export interface CreateApiKeyRequest {
   name: string
   limit_micro_usd?: number
   expired_at?: string | null
+  scope?: ApiKeyScope
 }
 
 export interface UpdateApiKeyRequest {
@@ -98,6 +127,7 @@ export interface WalletTransaction {
   redemption_code_id?: number
   note: string
   created_at: string
+  api_key_name?: string // empty when the key was deleted
 }
 
 export type WalletActivityFilter = "all" | "income" | "expense"
@@ -123,6 +153,11 @@ export interface User {
   user_group_id: number | null
   user_group?: UserGroup | null
   wallet_balance_micro_usd: number
+  created_via: "" | "console" | "api" | "system" // empty for accounts created before this was recorded
+  created_by_user_id: number | null
+  created_by_api_key_id: number | null
+  created_by_username?: string
+  created_by_api_key_name?: string
   created_at: string
   updated_at: string
 }
@@ -138,6 +173,8 @@ export interface UserGroup {
   id: number
   name: string
   markup_bps: number
+  allow_all_models: boolean // every enabled route, including future ones; models is then not enforced
+  is_default: boolean // new users join this group when created without one
   models: UserGroupModel[]
   user_count: number
   created_at: string
@@ -148,6 +185,8 @@ export interface UserGroupRequest {
   name: string
   markup_bps: number
   model_names: string[]
+  allow_all_models: boolean
+  is_default: boolean
 }
 
 export interface TestProviderRequest {
@@ -157,7 +196,7 @@ export interface TestProviderRequest {
   provider_id?: number
   base_url?: string
   models: string[]
-  model_type?: string // includes search, fetch, sandbox, and browser services
+  model_type?: string // chat, image, video, audio, or music
   openrouter_order?: string[]
   openrouter_only?: string[]
   openrouter_ignore?: string[]
@@ -176,6 +215,7 @@ export interface TestProviderResponse {
   total: number
   passed: number
   failed: number
+  latency_ms: number
 }
 
 export interface CallLog {
@@ -231,6 +271,7 @@ export interface CallLog {
   user_group_name: string
   user_group_markup_bps: number
   cost_micro_usd: number
+  loss_routed: boolean
   charged_micro_usd: number
   duration_ms: number
   tokens_per_second: number
@@ -267,11 +308,19 @@ export interface ProviderModel {
   upstream_variants: string
   extra_params: string
   status: number
+  last_test_at: string | null // most recent one-click connectivity test
+  last_test_ok: boolean
+  last_test_latency_ms: number
+  last_test_error: string
   created_at: string
   updated_at: string
 }
 
-export type ProviderModelRequest = Omit<ProviderModel, "id" | "provider" | "created_at" | "updated_at">
+// qualifiedModelName is a model's globally unique "provider/name" id, the
+// name callers use to address this exact model directly.
+export const qualifiedModelName = (m: Pick<ProviderModel, "name" | "provider">) => `${m.provider?.name ?? "?"}/${m.name}`
+
+export type ProviderModelRequest = Omit<ProviderModel, "id" | "provider" | "created_at" | "updated_at" | "last_test_at" | "last_test_ok" | "last_test_latency_ms" | "last_test_error">
 
 export interface ModelRouteMember {
   id: number
@@ -302,6 +351,7 @@ export interface ModelRoute {
   music_price_micro_usd_per_second: number
   pricing_rules: string
   markup_bps: number
+  block_loss_routing: boolean
   status: number
   members: ModelRouteMember[]
   created_at: string
@@ -331,58 +381,9 @@ export interface RouteRequest {
   music_price_micro_usd_per_second: number
   pricing_rules: string
   markup_bps: number
+  block_loss_routing: boolean
   status?: number
   members: RouteMemberRequest[]
-}
-
-export type ServiceType = "mcp" | "web" | "sandbox" | "browser"
-
-export interface Service {
-  id: number
-  name: string
-  service_type: ServiceType
-  adapter: string
-  base_url: string
-  status: number
-  has_key: boolean
-  created_at: string
-  updated_at: string
-}
-
-export interface ServiceRequest {
-  name: string
-  service_type: ServiceType
-  adapter: string
-  base_url: string
-  key?: string
-  status?: number
-}
-
-export interface ServiceRouteMember {
-  id: number
-  service_route_id: number
-  service_id: number
-  service: Service
-  priority: number
-  weight: number
-  status: number
-}
-
-export interface ServiceRoute {
-  id: number
-  name: string
-  service_type: ServiceType
-  status: number
-  members: ServiceRouteMember[]
-  created_at: string
-  updated_at: string
-}
-
-export interface ServiceRouteRequest {
-  name: string
-  service_type: ServiceType
-  status?: number
-  members: Array<{ service_id: number; priority: number; weight: number; status?: number }>
 }
 
 export interface ListLogsResponse {
@@ -522,6 +523,55 @@ export async function testProvider(
   })
 }
 
+export interface TestSavedProviderResponse {
+  result: TestResult
+  latency_ms: number
+  data: Provider
+}
+
+// testSavedProvider runs the stored provider against its saved test model and
+// records the outcome on the provider.
+export async function testSavedProvider(id: number, fallback?: { test_model?: string; test_model_type?: string }): Promise<TestSavedProviderResponse> {
+  return apiFetch<TestSavedProviderResponse>(`/api/providers/${id}/test`, {
+    method: "POST",
+    body: JSON.stringify({ fallback_test_model: fallback?.test_model ?? "", fallback_test_model_type: fallback?.test_model_type ?? "" }),
+  })
+}
+
+// ModelHealth is one atomic model's recent latency (successful calls in the
+// window) and, when it has failed recently, its circuit-breaker state.
+export interface ModelHealth {
+  provider_model_id: number
+  requests: number
+  duration_p50_ms: number
+  first_token_p50_ms: number
+  breaker?: { consecutive_failures: number; open_until?: string; last_error?: string; last_failure_at?: string }
+}
+
+export async function getModelHealth(): Promise<{ data: Record<string, ModelHealth>; window_seconds: number }> {
+  return apiFetch(`/api/models/health`)
+}
+
+export async function setRouteStatus(id: number, status: number): Promise<void> {
+  await apiFetch(`/api/routes/${id}/status`, { method: "PUT", body: JSON.stringify({ status }) })
+}
+
+export async function setProviderModelStatus(id: number, status: number): Promise<void> {
+  await apiFetch(`/api/models/${id}/status`, { method: "PUT", body: JSON.stringify({ status }) })
+}
+
+export interface TestSavedProviderModelResponse {
+  result: TestResult
+  latency_ms: number
+  data: ProviderModel
+}
+
+// testSavedProviderModel tests a saved model's default request variant and
+// records the outcome on the model.
+export async function testSavedProviderModel(id: number): Promise<TestSavedProviderModelResponse> {
+  return apiFetch<TestSavedProviderModelResponse>(`/api/models/${id}/test`, { method: "POST" })
+}
+
 export async function listRoutes(): Promise<ModelRoute[]> {
   const res = await apiFetch<{ data: ModelRoute[] }>("/api/routes")
   return res.data || []
@@ -558,46 +608,6 @@ export async function updateProviderModel(id: number, req: ProviderModelRequest)
 
 export async function deleteProviderModel(id: number): Promise<void> {
   return apiFetch<void>(`/api/models/${id}`, { method: "DELETE" })
-}
-
-// Services and service routes
-
-export async function listServices(): Promise<Service[]> {
-  const res = await apiFetch<{ data: Service[] }>("/api/services")
-  return res.data ?? []
-}
-
-export async function createService(req: ServiceRequest): Promise<Service> {
-  const res = await apiFetch<{ data: Service }>("/api/services", { method: "POST", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function updateService(id: number, req: ServiceRequest): Promise<Service> {
-  const res = await apiFetch<{ data: Service }>(`/api/services/${id}`, { method: "PUT", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function deleteService(id: number): Promise<void> {
-  await apiFetch(`/api/services/${id}`, { method: "DELETE" })
-}
-
-export async function listServiceRoutes(): Promise<ServiceRoute[]> {
-  const res = await apiFetch<{ data: ServiceRoute[] }>("/api/service-routes")
-  return res.data ?? []
-}
-
-export async function createServiceRoute(req: ServiceRouteRequest): Promise<ServiceRoute> {
-  const res = await apiFetch<{ data: ServiceRoute }>("/api/service-routes", { method: "POST", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function updateServiceRoute(id: number, req: ServiceRouteRequest): Promise<ServiceRoute> {
-  const res = await apiFetch<{ data: ServiceRoute }>(`/api/service-routes/${id}`, { method: "PUT", body: JSON.stringify(req) })
-  return res.data
-}
-
-export async function deleteServiceRoute(id: number): Promise<void> {
-  await apiFetch(`/api/service-routes/${id}`, { method: "DELETE" })
 }
 
 // API Keys
@@ -657,10 +667,19 @@ export async function listUsers(): Promise<User[]> {
   return res.data ?? []
 }
 
-export async function createUser(username: string, password: string, userGroupID: number | null = null): Promise<User> {
+export async function createUser(username: string, password: string, userGroupID: number | null = null, isAdmin = false): Promise<User> {
   const res = await apiFetch<{ data: User }>("/api/users", {
     method: "POST",
-    body: JSON.stringify({ username, password, user_group_id: userGroupID }),
+    body: JSON.stringify({ username, password, user_group_id: userGroupID, is_admin: isAdmin }),
+  })
+  return res.data
+}
+
+// updateUserRole grants or revokes the administrator role (console only)
+export async function updateUserRole(userID: number, isAdmin: boolean): Promise<User> {
+  const res = await apiFetch<{ data: User }>(`/api/users/${userID}/role`, {
+    method: "PUT",
+    body: JSON.stringify({ is_admin: isAdmin }),
   })
   return res.data
 }
@@ -742,7 +761,24 @@ export async function listPlaygroundModels(includeAll = false): Promise<Playgrou
   return res.data ?? []
 }
 
+export interface PricingCondition { path: string; operator?: string; value?: unknown }
+export interface PricingCharge { unit: string; rate_micro_usd: number; condition_logic?: string; conditions?: PricingCondition[]; parameter_path?: string; included_units?: number }
+export interface PricingRule { name?: string; condition_logic?: string; conditions?: PricingCondition[]; charges: PricingCharge[] }
+export interface AvailableModel { name: string; display_name?: string; type: string; capabilities: string[]; pricing: PricingRule[] }
+
+export async function listAvailableModels(): Promise<AvailableModel[]> {
+  const res = await apiFetch<{ data: AvailableModel[] }>("/api/available-models")
+  return res.data ?? []
+}
+
 // Logs
+
+// getCallLog fetches one of the current user's own calls, e.g. the one
+// behind a wallet charge
+export async function getCallLog(id: number): Promise<CallLog> {
+  const res = await apiFetch<{ data: CallLog }>(`/api/logs/${id}`)
+  return res.data
+}
 
 export async function listCallLogs(
   limit: number,

@@ -17,9 +17,6 @@ func TestProviderModelRequestBillingModeValidation(t *testing.T) {
 		{"default", model.ModelTypeAudio, "", model.BillingModeMedia, true},
 		{"audio characters", model.ModelTypeAudio, model.BillingModeInputCharacters, model.BillingModeInputCharacters, true},
 		{"music credits", model.ModelTypeMusic, model.BillingModeProviderCredits, model.BillingModeProviderCredits, true},
-		{"search credits", model.ModelTypeSearch, model.BillingModeProviderCredits, model.BillingModeProviderCredits, true},
-		{"fetch credits", model.ModelTypeFetch, model.BillingModeProviderCredits, model.BillingModeProviderCredits, true},
-		{"search characters", model.ModelTypeSearch, model.BillingModeInputCharacters, model.BillingModeInputCharacters, true},
 		{"chat characters", model.ModelTypeChat, model.BillingModeInputCharacters, model.BillingModeInputCharacters, false},
 		{"image credits", model.ModelTypeImage, model.BillingModeProviderCredits, model.BillingModeProviderCredits, false},
 		{"unknown", model.ModelTypeAudio, "tokens", "tokens", false},
@@ -35,26 +32,22 @@ func TestProviderModelRequestBillingModeValidation(t *testing.T) {
 	}
 }
 
-func TestRuntimeModelProviderCompatibility(t *testing.T) {
-	for _, providerType := range []int{model.ProviderTypeE2B, model.ProviderTypeCFSandbox, model.ProviderTypeBoxLite} {
-		if !providerSupportsModelType(providerType, model.ModelTypeSandbox) {
-			t.Fatalf("provider %d should support sandbox models", providerType)
+func TestModelCatalogRejectsServices(t *testing.T) {
+	for _, kind := range []string{"search", "fetch", "sandbox", "browser", "mcp"} {
+		if model.IsValidModelType(kind) || providerSupportsModelType(model.ProviderTypeOpenAI, kind) {
+			t.Errorf("service type %q accepted as model", kind)
 		}
 	}
-	if providerSupportsModelType(model.ProviderTypeBrowserbase, model.ModelTypeSandbox) {
-		t.Fatal("Browserbase must not be accepted for sandbox models")
-	}
-	if !providerSupportsModelType(model.ProviderTypeBrowserbase, model.ModelTypeBrowser) {
-		t.Fatal("Browserbase should support browser models")
-	}
-	if upstreamModelRequired(model.ModelTypeSandbox) || upstreamModelRequired(model.ModelTypeBrowser) || upstreamModelRequired(model.ModelTypeSearch) {
-		t.Fatal("provider-backed services should allow an empty upstream model")
+	for kind := 15; kind <= 21; kind++ {
+		if providerSupportsModelType(kind, model.ModelTypeChat) {
+			t.Errorf("service provider %d accepted", kind)
+		}
 	}
 }
 
 func TestValidatePricingRulesSupportsEveryModelType(t *testing.T) {
 	raw := `[{"condition_logic":"any","conditions":[{"path":"quality","operator":"equals","value":"hd"},{"path":"params.variant","operator":"equals","value":"premium"}],"upstream_model":"provider/hd","params":{"quality":"hd"},"charges":[{"unit":"output","rate_micro_usd":260000,"conditions":[{"path":"size","operator":"equals","value":"large"}]},{"unit":"output","rate_micro_usd":160000,"conditions":[{"path":"size","operator":"not_equals","value":"large"}]}]},{"upstream_model":"provider/default","rates":{"per_output_micro_usd":160000}}]`
-	for _, modelType := range []string{model.ModelTypeChat, model.ModelTypeImage, model.ModelTypeVideo, model.ModelTypeAudio, model.ModelTypeMusic, model.ModelTypeSearch, model.ModelTypeFetch, model.ModelTypeSandbox, model.ModelTypeBrowser} {
+	for _, modelType := range []string{model.ModelTypeChat, model.ModelTypeImage, model.ModelTypeVideo, model.ModelTypeAudio, model.ModelTypeMusic} {
 		if rules, err := validatePricingRules(modelType, raw); err != nil || len(rules) != 2 {
 			t.Fatalf("%s pricing rules = %v, %v", modelType, rules, err)
 		}

@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -38,11 +39,15 @@ type ModelRoute struct {
 	PricingRules string `json:"pricing_rules" gorm:"type:text"`
 	// MarkupBPS multiplies the served model's provider cost when this route
 	// does not configure selling-price rules or flat prices. 10000 = 1.00x.
-	MarkupBPS int                `json:"markup_bps" gorm:"not null;default:10000"`
-	Status    int                `json:"status" gorm:"not null;default:1;index"`
-	Members   []ModelRouteMember `json:"members" gorm:"constraint:OnDelete:CASCADE;"`
-	CreatedAt time.Time          `json:"created_at"`
-	UpdatedAt time.Time          `json:"updated_at"`
+	MarkupBPS int `json:"markup_bps" gorm:"not null;default:10000"`
+	// BlockLossRouting forbids serving a request through a member whose cost
+	// exceeds the selling price. By default such members are kept as a last
+	// resort, tried only after every profitable member has failed.
+	BlockLossRouting bool               `json:"block_loss_routing" gorm:"not null;default:false"`
+	Status           int                `json:"status" gorm:"not null;default:1;index"`
+	Members          []ModelRouteMember `json:"members" gorm:"constraint:OnDelete:CASCADE;"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
 	// InheritPrices marks the synthetic route used for directly called atomic
 	// models. It is runtime-only and makes billing use the served model's
 	// actual calculated cost even though the synthetic row mirrors its prices.
@@ -96,8 +101,13 @@ func GetAllModelRoutes() ([]ModelRoute, error) {
 	err := DB.Preload("Members", func(db *gorm.DB) *gorm.DB {
 		return db.Order("priority DESC, weight DESC, id ASC")
 	}).Preload("Members.ProviderModel").Preload("Members.ProviderModel.Provider").
-		Order("public_model ASC").Find(&routes).Error
+		Order("id DESC").Find(&routes).Error
 	return routes, err
+}
+
+// SetModelRouteStatus enables (1) or disables (0) a route in place.
+func SetModelRouteStatus(id, status int) error {
+	return DB.Model(&ModelRoute{}).Where("id = ?", id).Update("status", status).Error
 }
 
 func GetModelRouteByID(id int) (*ModelRoute, error) {
@@ -186,30 +196,26 @@ func DeleteModelRoute(id int) error {
 }
 
 // ResolveEnabledRoute resolves a caller-visible model name. An enabled route
-// with this public name always wins; otherwise an enabled atomic model with
-// this name (on an enabled provider) is served directly through a synthetic
-// single-member route billed at the model's configured prices. Routes are
-// therefore only needed for load balancing, failover, or custom selling
-// prices — a plain model is callable as soon as it is configured.
-func ResolveEnabledRoute(name string) (*ModelRoute, error) {
+// with this public name always wins. Callers allowed direct model access
+// (administrators debugging a channel) may also name an enabled atomic model,
+// served through a synthetic single-member route billed at its configured
+// prices. For everyone else a name that is not an enabled route is simply
+// not found, so callers always pay route prices and get route failover.
+func ResolveEnabledRoute(name string, allowDirect bool) (*ModelRoute, error) {
 	r, err := GetEnabledRoute(name)
 	if err == nil {
 		return r, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	if !errors.Is(err, gorm.ErrRecordNotFound) || !allowDirect {
 		return nil, err
 	}
 
-	var m ProviderModel
-	if err := DB.Where("model_name = ? AND status = 1 AND user_id = 0", name).
-		Preload("Provider", "status = 1").First(&m).Error; err != nil {
+	m, err := resolveEnabledModel(name)
+	if err != nil {
 		return nil, err
 	}
-	if m.Provider.ID == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
 	return &ModelRoute{
-		PublicModel:                  m.Name,
+		PublicModel:                  name,
 		DisplayName:                  m.DisplayName,
 		ModelType:                    m.ModelType,
 		InputPriceMicroUSDPerM:       m.InputPriceMicroUSDPerM,
@@ -226,7 +232,7 @@ func ResolveEnabledRoute(name string) (*ModelRoute, error) {
 		Status:                       1,
 		InheritPrices:                true,
 		Members: []ModelRouteMember{{
-			ProviderModelID: m.ID, ProviderModel: m,
+			ProviderModelID: m.ID, ProviderModel: *m,
 			Priority: 0, Weight: 1, Status: 1,
 		}},
 	}, nil
@@ -246,7 +252,7 @@ func migrateLegacyRoutes() error {
 	}
 
 	var legacy []ProviderModel
-	if err := DB.Where("public_model <> ''").Order("public_model ASC, priority DESC, id ASC").Find(&legacy).Error; err != nil {
+	if err := DB.Preload("Provider").Where("public_model <> '' AND model_type IN ?", []string{ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic}).Order("public_model ASC, priority DESC, id ASC").Find(&legacy).Error; err != nil {
 		return err
 	}
 	if len(legacy) == 0 {
@@ -256,6 +262,9 @@ func migrateLegacyRoutes() error {
 	byPublic := map[string][]ProviderModel{}
 	order := []string{}
 	for _, m := range legacy {
+		if !IsModelProviderType(m.Provider.Type) {
+			continue
+		}
 		if _, ok := byPublic[m.PublicModel]; !ok {
 			order = append(order, m.PublicModel)
 		}
@@ -288,4 +297,31 @@ func migrateLegacyRoutes() error {
 		}
 	}
 	return nil
+}
+
+// resolveEnabledModel finds the directly called atomic model for a public
+// name. "provider/name" selects one provider's model; a bare name works when
+// it is unambiguous and otherwise resolves to the oldest enabled match, which
+// keeps names from before per-provider uniqueness stable. Model names may
+// contain "/" themselves, so the bare lookup also runs for slashed names.
+func resolveEnabledModel(name string) (*ProviderModel, error) {
+	enabled := func() *gorm.DB {
+		return DB.Joins("Provider").
+			Where("provider_models.status = 1 AND provider_models.user_id = 0 AND \"Provider\".status = 1")
+	}
+	if providerName, modelName, ok := strings.Cut(name, "/"); ok {
+		var m ProviderModel
+		err := enabled().Where("\"Provider\".name = ? AND provider_models.model_name = ?", providerName, modelName).First(&m).Error
+		if err == nil {
+			return &m, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	var m ProviderModel
+	if err := enabled().Where("provider_models.model_name = ?", name).Order("provider_models.id ASC").First(&m).Error; err != nil {
+		return nil, err
+	}
+	return &m, nil
 }

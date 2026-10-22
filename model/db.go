@@ -2,17 +2,25 @@ package model
 
 import (
 	"log"
+	"os"
+	"time"
 
 	"github.com/grouter/grouter/config"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 var DB *gorm.DB
 
 func InitDB() {
 	var err error
-	DB, err = gorm.Open(postgres.Open(config.C.Database.DSN), &gorm.Config{})
+	DB, err = gorm.Open(postgres.Open(config.C.Database.DSN), &gorm.Config{
+		Logger: logger.New(log.New(os.Stdout, "", log.LstdFlags), logger.Config{
+			SlowThreshold: time.Second, LogLevel: logger.Warn,
+			IgnoreRecordNotFoundError: true, ParameterizedQueries: true,
+		}),
+	})
 	if err != nil {
 		log.Fatalf("failed to connect database: %v", err)
 	}
@@ -50,23 +58,16 @@ func InitDB() {
 	}
 
 	hadBillingMode := DB.Migrator().HasColumn(&ProviderModel{}, "billing_mode")
-	// Runtime profiles/routes were folded into provider_models/model_routes.
-	// Keep the legacy session columns nullable while an existing installation
-	// is migrated; new sessions only use provider_model_id.
-	if DB.Migrator().HasTable("sandbox_sessions") && DB.Migrator().HasColumn("sandbox_sessions", "runtime_profile_id") {
-		DB.Exec(`ALTER TABLE sandbox_sessions ALTER COLUMN runtime_profile_id DROP NOT NULL`)
-	}
-	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &Service{}, &ServiceRoute{}, &ServiceRouteMember{}, &Setting{}, &GenerationTask{}, &BrowserSession{}, &SandboxSession{})
+	err = DB.AutoMigrate(&Provider{}, &ProviderModel{}, &ApiKey{}, &CallLog{}, &Wallet{}, &RedemptionCode{}, &WalletTransaction{}, &ModelRoute{}, &ModelRouteMember{}, &Setting{}, &GenerationTask{})
 	if err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}
-	// Runtime profiles can produce several model rows for one provider. Ensure
-	// the legacy public_model index has its partial form before importing them.
+	// Preserve the partial index for legacy public model names.
 	if err := migrateProviderModelIndexes(); err != nil {
 		log.Fatalf("failed to migrate provider model indexes: %v", err)
 	}
-	if err := migrateRuntimeConfigsToModels(); err != nil {
-		log.Fatalf("failed to migrate runtime configurations into models: %v", err)
+	if err := EnsureDefaultUserGroup(); err != nil {
+		log.Fatalf("failed to ensure the default user group: %v", err)
 	}
 	if !hadBillingMode {
 		// Existing direct ElevenLabs rows obtain exact usage from the
@@ -120,9 +121,6 @@ func InitDB() {
 	}
 	if err := migrateLegacyRoutes(); err != nil {
 		log.Fatalf("failed to migrate legacy routes: %v", err)
-	}
-	if err := migrateLegacyServices(); err != nil {
-		log.Fatalf("failed to migrate services: %v", err)
 	}
 	log.Println("database connected and migrated")
 }

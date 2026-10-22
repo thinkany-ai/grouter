@@ -20,24 +20,15 @@ func ListPlaygroundModels(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	models, err := model.GetAllProviderModels()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
 	seen := map[string]bool{}
 	result := make([]playgroundModel, 0)
 	for _, route := range routes {
-		if route.PublicModel != "" && !seen[route.PublicModel] && (includeAll || route.Status == 1 && requestAllowsModel(c, route.PublicModel)) {
+		if model.IsGenerationModelType(route.ModelType) && route.PublicModel != "" && !seen[route.PublicModel] && (includeAll || route.Status == 1 && requestAllowsModel(c, route.PublicModel)) {
 			seen[route.PublicModel] = true
 			result = append(result, playgroundModel{Name: route.PublicModel, Type: route.ModelType, Source: "route"})
 		}
 	}
-	for _, item := range models {
-		if item.Name != "" && !seen[item.Name] && (includeAll || item.Status == 1 && item.Provider.Status == 1 && requestAllowsModel(c, item.Name)) {
-			seen[item.Name] = true
-			result = append(result, playgroundModel{Name: item.Name, Type: item.ModelType, Source: "model"})
-		}
-	}
+	// The playground shows what customers can call: routes only. Admin keys
+	// may still call "provider/model" directly through the API to debug.
 	c.JSON(http.StatusOK, gin.H{"data": result})
 }

@@ -141,3 +141,57 @@ func TestParseFalImageSize(t *testing.T) {
 		}
 	}
 }
+
+// Exercise canonical client inputs through route preparation, not native Fal
+// params: callers should never have to know a provider's reference field names.
+func TestFalReferenceFieldsThroughGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, extras string
+		fields                 [3]string
+	}{
+		{"seedance", "bytedance/seedance-2.5/reference-to-video", "", [3]string{"image_urls", "audio_urls", "video_urls"}},
+		{"minimax", "minimax/h3-max/reference-to-video", "", [3]string{"reference_image_urls", "reference_audio_urls", "reference_video_urls"}},
+		{"configured override", "bytedance/seedance-2.5/reference-to-video", `{"reference_image_field":"custom_images","reference_audio_field":"custom_audio","reference_video_field":"custom_videos"}`, [3]string{"custom_images", "custom_audio", "custom_videos"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &VideoRequest{Model: "public-alias", Prompt: "same performers", Seconds: 5,
+				ReferenceImageURLs: []string{"https://example.com/people.jpg"},
+				ReferenceAudioURLs: []string{"https://example.com/beat.mp3"},
+				ReferenceVideoURLs: []string{"https://example.com/clip.mp4"},
+			}
+			if err := normalizeVideoInputs(req); err != nil {
+				t.Fatal(err)
+			}
+			prepared, _, _, err := prepareVideoRequest(req, &model.ProviderModel{UpstreamModel: tc.endpoint, ExtraParams: tc.extras})
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint, body, err := falBuildVideoRequest(prepared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if endpoint != tc.endpoint {
+				t.Fatalf("endpoint = %s", endpoint)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatal(err)
+			}
+			urls := []string{"https://example.com/people.jpg", "https://example.com/beat.mp3", "https://example.com/clip.mp4"}
+			for i, field := range tc.fields {
+				values, ok := payload[field].([]any)
+				if !ok || len(values) != 1 || values[0] != urls[i] {
+					t.Fatalf("%s = %#v", field, payload[field])
+				}
+			}
+			for _, field := range []string{"image_urls", "audio_urls", "video_urls", "reference_image_urls", "reference_audio_urls", "reference_video_urls", "reference_image_field", "reference_audio_field", "reference_video_field", "image_url", "end_image_url"} {
+				if field == tc.fields[0] || field == tc.fields[1] || field == tc.fields[2] {
+					continue
+				}
+				if _, exists := payload[field]; exists {
+					t.Fatalf("unexpected field %s in %s", field, body)
+				}
+			}
+		})
+	}
+}

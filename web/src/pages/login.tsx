@@ -22,7 +22,7 @@ export default function LoginPage() {
     setLoading(true)
     try {
       const user = await login(username, password)
-      navigate(user.is_admin ? "/models?tab=providers" : "/overview", { replace: true })
+      navigate(user.is_admin ? "/providers" : "/overview", { replace: true })
     } catch (err) { setError(err instanceof Error ? err.message : "Authentication failed. Please try again.") }
     finally { setLoading(false) }
   }
@@ -30,7 +30,7 @@ export default function LoginPage() {
   return <div className="relative grid min-h-screen grid-cols-1 overflow-hidden bg-[#171512] text-stone-100 lg:grid-cols-[1.1fr_.9fr]">
     <div className="relative hidden flex-col justify-between overflow-hidden border-r border-white/10 p-12 lg:flex">
       <div className="absolute inset-0 opacity-50" style={{ backgroundImage: "radial-gradient(circle at 12% 18%, rgba(1,72,253,.34), transparent 24rem), linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px)", backgroundSize: "auto, 54px 54px, 54px 54px" }} />
-      <div className="relative flex items-center gap-3"><img src="/logo.png" alt="gRouter" className="size-8" /><div><div className="text-lg font-bold tracking-[-.03em]">gRouter</div><div className="font-mono text-[10px] uppercase tracking-[.16em] text-stone-500">Intelligent API Gateway</div></div></div>
+      <div className="relative flex items-center gap-3"><img src="/logo.svg" alt="gRouter" className="size-8" /><div><div className="text-lg font-bold tracking-[-.03em]">gRouter</div><div className="font-mono text-[10px] uppercase tracking-[.16em] text-stone-500">Intelligent API Gateway</div></div></div>
       <div className="relative max-w-xl pb-8"><div className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-stone-400"><span className="size-1.5 rounded-full bg-blue-400 shadow-[0_0_10px_rgba(96,165,250,.8)]"/>One endpoint. Every model.</div><h1 className="text-[54px] font-semibold leading-[1.02] tracking-[-.055em]">Route intelligence,<br/><span className="text-blue-400">without the noise.</span></h1><p className="mt-6 max-w-lg text-[15px] leading-7 text-stone-400">A focused control plane for model routing, provider failover, pricing and API access.</p>
         <div className="mt-10 grid grid-cols-3 gap-3">{[[Network,"Smart routing"],[Activity,"Live telemetry"],[ShieldCheck,"Key isolation"]].map(([Icon,label]) => { const I = Icon as typeof Network; return <div key={label as string} className="rounded-xl border border-white/8 bg-white/[.035] p-4"><I className="mb-5 size-4 text-blue-400"/><div className="text-xs font-medium text-stone-300">{label as string}</div></div> })}</div>
       </div>

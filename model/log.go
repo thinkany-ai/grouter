@@ -14,6 +14,7 @@ type CallLog struct {
 	RouteName                    string    `json:"route_name" gorm:"size:255"` // set when the request resolved via a route
 	UpstreamModel                string    `json:"upstream_model" gorm:"size:255"`
 	ProviderID                   int       `json:"provider_id" gorm:"index"`
+	ProviderModelID              int       `json:"provider_model_id" gorm:"index"` // atomic model that served the call; 0 on rows from before it was recorded
 	ProviderName                 string    `json:"provider_name" gorm:"size:128"`
 	ApiKeyID                     int       `json:"api_key_id" gorm:"index"`
 	ApiKeyName                   string    `json:"api_key_name" gorm:"size:128"`
@@ -62,6 +63,7 @@ type CallLog struct {
 	UserGroupName                string    `json:"user_group_name" gorm:"size:128"`
 	UserGroupMarkupBPS           int       `json:"user_group_markup_bps"`
 	CostMicroUSD                 int64     `json:"cost_micro_usd"`
+	LossRouted                   bool      `json:"loss_routed" gorm:"not null;default:false;index"` // served by a member priced above the selling price
 	ChargedMicroUSD              int64     `json:"charged_micro_usd"`
 	DurationMs                   int64     `json:"duration_ms"`
 	TokensPerSecond              float64   `json:"tokens_per_second"`
@@ -127,6 +129,16 @@ func createCallLogTx(tx *gorm.DB, l *CallLog) error {
 	}).Error
 }
 
+// GetUserCallLog returns one call made with one of the user's API keys.
+func GetUserCallLog(userID, id int) (*CallLog, error) {
+	var l CallLog
+	err := DB.Model(&CallLog{}).Select("call_logs.*").
+		Joins("JOIN apikeys ON apikeys.id = call_logs.api_key_id").
+		Where("apikeys.user_id = ? AND call_logs.id = ?", userID, id).
+		First(&l).Error
+	return &l, err
+}
+
 func ListCallLogs(userID int, isAdmin bool, limit, offset int) ([]CallLog, int64, error) {
 	var logs []CallLog
 	var total int64
@@ -142,4 +154,58 @@ func ListCallLogs(userID int, isAdmin bool, limit, offset int) ([]CallLog, int64
 		return nil, 0, err
 	}
 	return logs, total, nil
+}
+
+// ModelLatencyStats summarizes one atomic model's successful calls in a
+// recent window. FirstTokenP50Ms covers streamed calls only (0 when none).
+type ModelLatencyStats struct {
+	ProviderModelID int     `json:"provider_model_id"`
+	Requests        int     `json:"requests"`
+	DurationP50Ms   float64 `json:"duration_p50_ms"`
+	FirstTokenP50Ms float64 `json:"first_token_p50_ms"`
+}
+
+// GetModelLatencyStats returns median latencies of successful calls since a
+// time, per serving atomic model.
+func GetModelLatencyStats(since time.Time) ([]ModelLatencyStats, error) {
+	var stats []ModelLatencyStats
+	err := DB.Raw(`
+		SELECT provider_model_id,
+			COUNT(*) AS requests,
+			COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms), 0) AS duration_p50_ms,
+			COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY first_token_ms) FILTER (WHERE first_token_ms > 0), 0) AS first_token_p50_ms
+		FROM call_logs
+		WHERE provider_model_id > 0 AND status = 'success' AND created_at >= ?
+		GROUP BY provider_model_id`, since).Scan(&stats).Error
+	return stats, err
+}
+
+// ModelUsage is one model's share of a user's usage in a window.
+type ModelUsage struct {
+	Model            string `json:"model"`
+	Requests         int64  `json:"requests"`
+	Successes        int64  `json:"successes"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	ChargedMicroUSD  int64  `json:"charged_micro_usd"`
+}
+
+// GetUserUsage summarizes calls made with a user's API keys since a time,
+// per model, most charged first. Amounts are what the user was charged;
+// provider cost is deliberately left out.
+func GetUserUsage(userID int, since time.Time) ([]ModelUsage, error) {
+	var usage []ModelUsage
+	err := DB.Model(&CallLog{}).
+		Select(`call_logs.model AS model,
+			COUNT(*) AS requests,
+			COUNT(*) FILTER (WHERE call_logs.status = 'success') AS successes,
+			COALESCE(SUM(call_logs.prompt_tokens), 0) AS prompt_tokens,
+			COALESCE(SUM(call_logs.completion_tokens), 0) AS completion_tokens,
+			COALESCE(SUM(call_logs.charged_micro_usd), 0) AS charged_micro_usd`).
+		Joins("JOIN apikeys ON apikeys.id = call_logs.api_key_id").
+		Where("apikeys.user_id = ? AND call_logs.created_at >= ?", userID, since).
+		Group("call_logs.model").
+		Order("charged_micro_usd DESC").
+		Scan(&usage).Error
+	return usage, err
 }

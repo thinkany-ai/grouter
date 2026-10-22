@@ -119,6 +119,7 @@ export default function DocsPage() {
 
   const baseURL = apiBaseURL || "https://your-gateway/api/v1"
   const anthropicBaseURL = apiBaseURL ? apiBaseURL.replace(/\/v1\/?$/, "") + "/anthropic" : "https://your-gateway/api/anthropic"
+  const accountURL = apiBaseURL ? apiBaseURL.replace(/\/v1\/?$/, "") : "https://your-gateway/api"
   const mcpURL = apiBaseURL ? apiBaseURL.replace(/\/(?:api\/)?v1\/?$/, "") + "/mcp" : "https://your-gateway/mcp"
 
   const nav: Array<{ id: string; label: string }> = [
@@ -133,15 +134,12 @@ export default function DocsPage() {
     { id: "videos", label: t("Video generation") },
     { id: "audio", label: t("Audio generation") },
     { id: "music", label: t("Music generation") },
-    { id: "search", label: t("Web search") },
-    { id: "fetch", label: t("Web fetch") },
-    { id: "sandbox", label: t("Cloud sandbox") },
-    { id: "browser", label: t("Browser automation") },
+    { id: "account", label: t("Account API") },
   ]
 
   const publicEndpoints: EndpointRow[] = [
     { method: "GET", path: `${baseURL}/capabilities`, description: t("Discover the stable REST, MCP and CLI capability manifest.") },
-    { method: "GET", path: `${baseURL}/models`, description: t("List every routed service available to the current API key, including tools and stateful sessions.") },
+    { method: "GET", path: `${baseURL}/models`, description: t("List the models available to the current API key.") },
     { method: "POST", path: `${baseURL}/chat/completions`, description: t("Create a chat completion or SSE stream.") },
     { method: "POST", path: `${anthropicBaseURL}/v1/messages`, description: t("Create an Anthropic-native message or event stream.") },
     { method: "POST", path: `${baseURL}/images/generations`, description: t("Generate or edit an image; optionally create an async task.") },
@@ -161,23 +159,6 @@ export default function DocsPage() {
     { method: "GET", path: `${baseURL}/music/generations/{id}`, description: t("Get a music task.") },
     { method: "DELETE", path: `${baseURL}/music/generations/{id}`, description: t("Delete a music task record.") },
     { method: "GET", path: `${baseURL}/music/generations/{id}/content`, description: t("Stream a completed music file.") },
-    { method: "POST", path: `${baseURL}/web/search`, description: t("Search the web through a load-balanced provider route.") },
-    { method: "POST", path: `${baseURL}/web/fetch`, description: t("Fetch clean content from one or more web pages.") },
-    { method: "POST", path: `${baseURL}/sandbox/sessions`, description: t("Create a routed cloud sandbox session.") },
-    { method: "GET", path: `${baseURL}/sandbox/sessions/{id}`, description: t("Get a caller-owned sandbox session.") },
-    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/exec`, description: t("Execute a command in the cloud sandbox.") },
-    { method: "GET / PUT", path: `${baseURL}/sandbox/sessions/{id}/files`, description: t("Read or write a cloud sandbox file.") },
-    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/files/list`, description: t("List files in a cloud sandbox directory.") },
-    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/processes`, description: t("Inspect or stop a background process.") },
-    { method: "POST", path: `${baseURL}/sandbox/sessions/{id}/ports`, description: t("Expose a sandbox service through a provider tunnel.") },
-    { method: "DELETE", path: `${baseURL}/sandbox/sessions/{id}`, description: t("Release the cloud sandbox and finalize billing.") },
-    { method: "POST", path: `${baseURL}/browser/sessions`, description: t("Create a routed cloud browser session.") },
-    { method: "GET", path: `${baseURL}/browser/sessions/{id}`, description: t("Get a caller-owned browser session.") },
-    { method: "POST", path: `${baseURL}/browser/sessions/{id}/navigate`, description: t("Navigate the cloud browser to a public URL.") },
-    { method: "POST", path: `${baseURL}/browser/sessions/{id}/observe`, description: t("Read page text and interactive element refs.") },
-    { method: "POST", path: `${baseURL}/browser/sessions/{id}/actions`, description: t("Click, type, press, select, scroll, or wait.") },
-    { method: "POST", path: `${baseURL}/browser/sessions/{id}/screenshots`, description: t("Capture the current cloud browser page.") },
-    { method: "DELETE", path: `${baseURL}/browser/sessions/{id}`, description: t("Release the paid cloud browser session.") },
   ]
 
   const chatRequestParams: ParamRow[] = [
@@ -287,27 +268,7 @@ export default function DocsPage() {
     { name: "error", type: "object", description: t("Present when status is failed: the upstream's message, error type, HTTP status and provider.") },
   ]
 
-  const searchRequestParams: ParamRow[] = [
-    { name: "model", type: "string", description: t("Optional public search route. Defaults to web-search.") },
-    { name: "query", type: "string", description: t("Search query, required.") },
-    { name: "max_results", type: "integer", description: t("Maximum number of results, from 1 to 100. Defaults to 5.") },
-    { name: "mode", type: "string", description: t("Portable search depth: fast, balanced, or deep. Provider-native values are also accepted.") },
-    { name: "topic / time_range", type: "string", description: t("Optional topic and recency filters.") },
-    { name: "start_date / end_date", type: "string", description: t("Optional publication date range.") },
-    { name: "include_domains / exclude_domains", type: "string[]", description: t("Optional domain allow-list and deny-list.") },
-    { name: "language / country", type: "string", description: t("Optional locale preferences when supported by the selected provider.") },
-    { name: "safe_search / include_content", type: "boolean", description: t("Optional safety filter and full-page-content switch.") },
-    { name: "params", type: "object", description: t("Provider-specific inputs and pricing-rule parameters.") },
-  ]
 
-  const fetchRequestParams: ParamRow[] = [
-    { name: "model", type: "string", description: t("Optional public fetch route. Defaults to web-fetch.") },
-    { name: "urls", type: "string[]", description: t("One to twenty http or https URLs, required.") },
-    { name: "format", type: "string", description: t("markdown or text. Defaults to markdown.") },
-    { name: "mode", type: "string", description: t("Portable extraction depth: fast, balanced, or deep.") },
-    { name: "max_characters", type: "integer", description: t("Maximum returned characters per page. Defaults to 20000.") },
-    { name: "params", type: "object", description: t("Provider-specific inputs and pricing-rule parameters.") },
-  ]
 
   const anthropicResponseFields: ParamRow[] = [
     { name: "content[]", type: "array", description: t('Generated content blocks; text lives in content[0].text when type is "text".') },
@@ -354,7 +315,7 @@ export default function DocsPage() {
           <CodeBlock code={`curl ${baseURL}/capabilities \\\n  -H "Authorization: Bearer $API_KEY"`} />
           <CodeBlock label={t("Response")} code={`{
   "object": "capability_manifest",
-  "version": "1.0",
+  "version": "1.2",
   "name": "grouter",
   "models": "/api/v1/models",
   "mcp": {
@@ -374,14 +335,11 @@ export default function DocsPage() {
 }`} />
         </Section>
 
-        <Section id="mcp" method="POST" path={mcpURL} title={t("Remote MCP")} description={t("Connect an MCP client with a gRouter API key. Tool discovery publishes the current schemas, including routed web and cloud browser tools.")}>
+        <Section id="mcp" method="POST" path={mcpURL} title={t("Remote MCP")} description={t("Connect an MCP client with a gRouter API key to discover and call chat and media generation models.")}>
           <CodeBlock label={t("Connection")} code={`URL: ${mcpURL}\nAuthorization: Bearer $API_KEY\nTransport: Streamable HTTP`} />
-          <CodeBlock label={t("Web tools")} code={`grouter_web_search({ "query": "latest gRouter release", "mode": "deep" })\n\ngrouter_web_fetch({ "urls": ["https://example.com/docs"] })`} />
-          <CodeBlock label={t("Cloud browser tools")} code={`session = grouter_browser_create({ "model": "browser-default" })\n\ngrouter_browser_navigate({ "session_id": session.id, "url": "https://example.com" })\n\npage = grouter_browser_observe({ "session_id": session.id })\n\ngrouter_browser_act({ "session_id": session.id, "action": "click", "ref": "e1", "page_version": page.page_version })\n\ngrouter_browser_screenshot({ "session_id": session.id })\n\ngrouter_browser_close({ "session_id": session.id })`} />
-          <CodeBlock label={t("Cloud sandbox tools")} code={`session = grouter_sandbox_create({ "model": "sandbox-default", "timeout_seconds": 900 })\n\ngrouter_sandbox_write_file({ "session_id": session.id, "path": "app.js", "content": "console.log('ready')" })\n\ngrouter_sandbox_exec({ "session_id": session.id, "command": "node app.js" })\n\ngrouter_sandbox_close({ "session_id": session.id })`} />
         </Section>
 
-        <Section id="models" method="GET" path={`${baseURL}/models`} title={t("List models")} description={t("Returns the unified service catalog. Use model_type and capabilities to choose the matching endpoint or MCP tool.")}>
+        <Section id="models" method="GET" path={`${baseURL}/models`} title={t("List models")} description={t("Returns the available model catalog. Use model_type and capabilities to choose the matching endpoint or MCP tool.")}>
           <CodeBlock code={`curl ${baseURL}/models \\\n  -H "Authorization: Bearer $API_KEY"`} />
           <CodeBlock label={t("Response")} code={`{
   "object": "list",
@@ -638,26 +596,40 @@ data: {"type":"message_stop"}`} />
           ]} />
         </Section>
 
-        <Section id="search" method="POST" path={`${baseURL}/web/search`} title={t("Web search")} description={t("Search through the configured web-search service route. Services at the same priority are weighted; failures continue through the remaining services and fallback tiers.")}>
-          <ParamTable title={t("Request parameters")} rows={searchRequestParams} />
-          <CodeBlock code={`curl ${baseURL}/web/search \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "query": "latest gRouter release", "mode": "deep", "max_results": 5 }'`} />
-        </Section>
-
-        <Section id="fetch" method="POST" path={`${baseURL}/web/fetch`} title={t("Web fetch")} description={t("Extract clean page content through the configured web-fetch service route. Tavily and Exa are supported implementations.")}>
-          <ParamTable title={t("Request parameters")} rows={fetchRequestParams} />
-          <CodeBlock code={`curl ${baseURL}/web/fetch \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "urls": ["https://example.com/docs"], "format": "markdown" }'`} />
-        </Section>
-
-        <Section id="sandbox" method="POST" path={`${baseURL}/sandbox/sessions`} title={t("Cloud sandbox")} description={t("Run code and manipulate files entirely in configured cloud sandboxes. E2B is called directly; Cloudflare uses its deployed Sandbox Bridge; BoxLite must be a remote REST server.")}>
-          <CodeBlock label={t("Configure")} code={`1. Open Services and add an E2B, Cloudflare Sandbox, or BoxLite service.\n2. Open Service Routes and add sandbox-default.\n3. Attach one or more sandbox services and set priority/weight.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
-          <CodeBlock code={`SESSION=$(curl -s ${baseURL}/sandbox/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"sandbox-default","timeout_seconds":900}')\n\n# Use the returned id with /exec, /files, /processes and /ports,\n# then DELETE /sandbox/sessions/{id} to release it.`} />
-          <EndpointTable title={t("Sandbox session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/sandbox/sessions"))} />
-        </Section>
-
-        <Section id="browser" method="POST" path={`${baseURL}/browser/sessions`} title={t("Browser automation")} description={t("Run stateful browser automation entirely on configured cloud services. Session creation is load-balanced, then navigation and actions stay pinned to the selected service until close or timeout.")}>
-          <CodeBlock label={t("Configure")} code={`1. Open Services and add a Browserbase service.\n2. Open Service Routes and add browser-default.\n3. Attach one or more browser services and set priority/weight.\n4. Configure the Agent with only ${mcpURL} and a gRouter API key.`} />
-          <CodeBlock code={`SESSION=$(curl -s ${baseURL}/browser/sessions \\\n  -H "Authorization: Bearer $API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"browser-default","timeout_seconds":600,"viewport":{"width":1440,"height":900}}')\n\n# Use the returned id with /navigate, /observe, /actions and /screenshots,\n# then DELETE /browser/sessions/{id} to release the cloud browser.`} />
-          <EndpointTable title={t("Browser session endpoints")} rows={publicEndpoints.filter(endpoint => endpoint.path.includes("/browser/sessions"))} />
+        <Section id="account" title={t("Account API")} description={t("Script your own account: create and revoke API keys, check your balance, redeem codes and read request logs. Create a key with the Account management type on the API Keys page; it works only on these endpoints and cannot call models, while model-access keys cannot use them.")}>
+          <CodeBlock label={t("Request header")} code={`Authorization: Bearer $MANAGEMENT_KEY`} />
+          <EndpointTable title={t("Account endpoints")} rows={[
+            { method: "GET", path: `${accountURL}/apikeys`, description: t("List your API keys.") },
+            { method: "POST", path: `${accountURL}/apikeys`, description: t('Create an API key. scope is "inference" (default) or "management"; limit_micro_usd and expired_at are optional.') },
+            { method: "PUT", path: `${accountURL}/apikeys/{id}`, description: t("Rename a key, or set status to 0 to disable it and 1 to enable it.") },
+            { method: "DELETE", path: `${accountURL}/apikeys/{id}`, description: t("Delete an API key.") },
+            { method: "GET", path: `${accountURL}/wallet`, description: t("Get your wallet balance and recent transactions.") },
+            { method: "POST", path: `${accountURL}/wallet/redeem`, description: t("Top up your wallet with a redemption code.") },
+            { method: "GET", path: `${accountURL}/logs?limit=20&offset=0`, description: t("List your request logs, newest first.") },
+          ]} />
+          <CodeBlock label={t("Create a model-access key")} code={`curl ${accountURL}/apikeys \\\n  -H "Authorization: Bearer $MANAGEMENT_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{
+    "name": "production-app",
+    "limit_micro_usd": 50000000
+  }'`} />
+          <CodeBlock label={t("Response")} code={`{
+  "data": {
+    "id": 42,
+    "name": "production-app",
+    "key": "sk-...",
+    "scope": "inference",
+    "status": 1,
+    "limit_micro_usd": 50000000,
+    "expired_at": null
+  }
+}`} />
+          <CodeBlock label={t("Check balance")} code={`curl ${accountURL}/wallet \\\n  -H "Authorization: Bearer $MANAGEMENT_KEY"`} />
+          <CodeBlock label={t("Response")} code={`{
+  "data": { "user_id": 7, "balance_micro_usd": 12500000 },
+  "transactions": [...],
+  "total": 3
+}`} />
+          <CodeBlock label={t("Redeem a code")} code={`curl ${accountURL}/wallet/redeem \\\n  -H "Authorization: Bearer $MANAGEMENT_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{ "code": "GR-XXXX-XXXX" }'`} />
+          <p className="text-sm leading-6 text-muted-foreground">{t("Amounts are in micro-USD: 1,000,000 equals $1.00. Errors return an HTTP status with a JSON error message; a model-access key used here gets 403.")}</p>
         </Section>
       </div>
     </div>

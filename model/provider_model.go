@@ -2,7 +2,6 @@ package model
 
 import (
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -18,15 +17,11 @@ const (
 	// ambience); ModelTypeMusic is music generation. Both produce hosted
 	// files through the async task API, and both price per generated file
 	// plus per second of output.
-	ModelTypeAudio   = "audio"
-	ModelTypeMusic   = "music"
-	ModelTypeSearch  = "search"
-	ModelTypeFetch   = "fetch"
-	ModelTypeSandbox = "sandbox"
-	ModelTypeBrowser = "browser"
+	ModelTypeAudio = "audio"
+	ModelTypeMusic = "music"
 )
 
-// Usage billing modes describe where an audio, music, search, or fetch
+// Usage billing modes describe where an audio or music
 // model's provider cost comes from. The unit-priced modes both store a
 // USD-per-1K rate in CreditPriceMicroUSDPerK; they differ in where the
 // quantity comes from.
@@ -38,14 +33,13 @@ const (
 
 func IsValidModelType(t string) bool {
 	switch t {
-	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic, ModelTypeSearch, ModelTypeFetch, ModelTypeSandbox, ModelTypeBrowser:
+	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic:
 		return true
 	}
 	return false
 }
 
-// IsGenerationModelType is the model-side catalog boundary. Tool and runtime
-// constants remain valid only so older rows can be migrated into services.
+// IsGenerationModelType defines the supported model catalog.
 func IsGenerationModelType(t string) bool {
 	switch t {
 	case ModelTypeChat, ModelTypeImage, ModelTypeVideo, ModelTypeAudio, ModelTypeMusic:
@@ -70,15 +64,16 @@ func IsValidBillingMode(mode string) bool {
 type ProviderModel struct {
 	ID int `json:"id" gorm:"primaryKey;autoIncrement"`
 	// UserID is the owner; 0 = platform (admin-managed). Names are unique per
-	// owner so future BYOK users can reuse a platform model name.
+	// owner and provider, so the same model name can exist on several
+	// providers; "provider/name" (QualifiedName) identifies one globally.
 	UserID     int      `json:"user_id" gorm:"not null;default:0;uniqueIndex:idx_provider_model_name"`
-	ProviderID int      `json:"provider_id" gorm:"not null;index"`
+	ProviderID int      `json:"provider_id" gorm:"not null;index;uniqueIndex:idx_provider_model_name"`
 	Provider   Provider `json:"provider" gorm:"constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
-	// Name is the required, per-owner unique identifier for this atomic model
-	// entry (stored in the "model_name" column; the physical "name" column
-	// predates this field and now holds the optional DisplayName). Enabled
-	// models are directly callable by this name unless an enabled route with
-	// the same public name takes precedence.
+	// Name is the required, per-provider unique identifier for this atomic
+	// model entry (stored in the "model_name" column; the physical "name"
+	// column predates this field and now holds the optional DisplayName).
+	// Enabled models are directly callable as "provider/name", or by the bare
+	// name unless an enabled route with the same public name takes precedence.
 	Name          string `json:"name" gorm:"column:model_name;size:255;not null;uniqueIndex:idx_provider_model_name"`
 	DisplayName   string `json:"display_name" gorm:"column:name;size:255"` // optional human-friendly label
 	UpstreamModel string `json:"upstream_model" gorm:"size:255;not null"`
@@ -131,9 +126,14 @@ type ProviderModel struct {
 	Status           int    `json:"status" gorm:"not null;default:1;index"`
 	// Shared is reserved for the community supply pool: a user-owned model
 	// that opts in can be attached to platform routes and earn payouts.
-	Shared    bool      `json:"shared" gorm:"not null;default:false;index"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Shared bool `json:"shared" gorm:"not null;default:false;index"`
+	// Outcome of the most recent one-click connectivity test from the console
+	LastTestAt        *time.Time `json:"last_test_at"`
+	LastTestOK        bool       `json:"last_test_ok" gorm:"not null;default:false"`
+	LastTestLatencyMs int64      `json:"last_test_latency_ms" gorm:"not null;default:0"`
+	LastTestError     string     `json:"last_test_error" gorm:"size:1024"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 
 	// Legacy columns, used only by the one-time migration to model_routes.
 	// PublicModel's uniqueness (per provider) is enforced by a partial index
@@ -168,7 +168,7 @@ func (m *ProviderModel) BeforeCreate(tx *gorm.DB) error {
 
 func GetAllProviderModels() ([]ProviderModel, error) {
 	var models []ProviderModel
-	err := DB.Preload("Provider").Order("provider_id ASC, upstream_model ASC, id ASC").Find(&models).Error
+	err := DB.Preload("Provider").Order("id DESC").Find(&models).Error
 	return models, err
 }
 
@@ -176,6 +176,43 @@ func GetProviderModelByID(id int) (*ProviderModel, error) {
 	var m ProviderModel
 	err := DB.Preload("Provider").First(&m, id).Error
 	return &m, err
+}
+
+// RecordProviderModelTest stores a connectivity test outcome without touching
+// the rest of the row, so it cannot race with a concurrent configuration edit.
+func RecordProviderModelTest(m *ProviderModel, at time.Time, ok bool, latencyMs int64, errMsg string) error {
+	if len(errMsg) > 1024 {
+		errMsg = errMsg[:1024]
+	}
+	m.LastTestAt, m.LastTestOK, m.LastTestLatencyMs, m.LastTestError = &at, ok, latencyMs, errMsg
+	return DB.Model(&ProviderModel{}).Where("id = ?", m.ID).Updates(map[string]any{
+		"last_test_at": at, "last_test_ok": ok, "last_test_latency_ms": latencyMs, "last_test_error": errMsg,
+	}).Error
+}
+
+// SetProviderModelStatus enables (1) or disables (0) a model in place.
+func SetProviderModelStatus(id, status int) error {
+	return DB.Model(&ProviderModel{}).Where("id = ?", id).Update("status", status).Error
+}
+
+// TestUpstreamModel is the endpoint a connectivity test calls: the default
+// (conditionless) request variant's endpoint, else the first variant's, else
+// the model's legacy upstream model.
+func (m *ProviderModel) TestUpstreamModel() string {
+	rules, err := ParsePricingRules(m.PricingRules)
+	if err == nil && len(rules) > 0 {
+		rule := &rules[0]
+		for i := range rules {
+			if len(rules[i].When) == 0 && len(rules[i].Conditions) == 0 {
+				rule = &rules[i]
+				break
+			}
+		}
+		if endpoint := strings.TrimSpace(rule.UpstreamModel); endpoint != "" {
+			return endpoint
+		}
+	}
+	return strings.TrimSpace(m.UpstreamModel)
 }
 
 func CreateProviderModel(m *ProviderModel) error {
@@ -215,13 +252,20 @@ func migrateProviderModelIndexes() error {
 	})
 }
 
+// QualifiedName is the globally unique "provider/name" id of a model; the
+// Provider association must be loaded.
+func (m *ProviderModel) QualifiedName() string {
+	return m.Provider.Name + "/" + m.Name
+}
+
 // uniqueModelName returns base, or base suffixed with "-2", "-3", ...
-// until it no longer collides with another platform model_name.
-func uniqueModelName(base string, excludeID int) string {
+// until it no longer collides with another platform model_name on the
+// same provider.
+func uniqueModelName(providerID int, base string, excludeID int) string {
 	name := base
 	for suffix := 2; ; suffix++ {
 		var count int64
-		q := DB.Model(&ProviderModel{}).Where("model_name = ? AND user_id = 0", name)
+		q := DB.Model(&ProviderModel{}).Where("model_name = ? AND user_id = 0 AND provider_id = ?", name, providerID)
 		if excludeID > 0 {
 			q = q.Where("id != ?", excludeID)
 		}
@@ -233,43 +277,17 @@ func uniqueModelName(base string, excludeID int) string {
 	}
 }
 
-// migrateModelNamespaces prepares existing installs for the per-owner unique
-// name indexes ((user_id, model_name) on models, (user_id, public_model) on
-// routes). For models it renames duplicates (oldest row keeps the name) and
-// drops any older-shaped idx_provider_model_name so AutoMigrate can recreate
-// it in its current composite form; for routes it drops the legacy global
-// unique index on public_model. Runs before AutoMigrate; idempotent.
+// migrateModelNamespaces prepares existing installs for the unique name
+// indexes ((user_id, provider_id, model_name) on models, (user_id,
+// public_model) on routes). Every earlier model index shape was at least as
+// strict as the current one, so it is simply dropped for AutoMigrate to
+// recreate; for routes it drops the legacy global unique index on
+// public_model. Runs before AutoMigrate; idempotent.
 func migrateModelNamespaces() error {
 	if DB.Migrator().HasTable("provider_models") {
 		var def string
 		DB.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_provider_model_name'`).Scan(&def)
-		if def != "" && !strings.Contains(def, "user_id") {
-			// Old per-provider composite or the interim global single-column
-			// index: names must first be unique within the platform namespace
-			type row struct {
-				ID        int
-				ModelName string
-			}
-			var rows []row
-			if err := DB.Raw(`SELECT id, model_name FROM provider_models ORDER BY id ASC`).Scan(&rows).Error; err != nil {
-				return err
-			}
-			seen := map[string]bool{}
-			for _, r := range rows {
-				if !seen[r.ModelName] {
-					seen[r.ModelName] = true
-					continue
-				}
-				name := r.ModelName
-				for suffix := 2; seen[name]; suffix++ {
-					name = fmt.Sprintf("%s-%d", r.ModelName, suffix)
-				}
-				if err := DB.Exec(`UPDATE provider_models SET model_name = ? WHERE id = ?`, name, r.ID).Error; err != nil {
-					return err
-				}
-				seen[name] = true
-				log.Printf("renamed duplicate model %d from %q to %q for the unique name index", r.ID, r.ModelName, name)
-			}
+		if def != "" && !(strings.Contains(def, "user_id") && strings.Contains(def, "provider_id")) {
 			if err := DB.Exec(`DROP INDEX IF EXISTS idx_provider_model_name`).Error; err != nil {
 				return err
 			}
@@ -286,10 +304,13 @@ func migrateModelNamespaces() error {
 // SyncLegacyProviderModels imports mappings entered through the provider form.
 // It only creates missing rows and never overwrites pricing configured in Models.
 func SyncLegacyProviderModels(p *Provider) error {
+	if !IsModelProviderType(p.Type) {
+		return nil
+	}
 	for _, entry := range p.Models {
 		publicModel, upstreamModel := ExtractModelName(entry), ExtractModelID(entry)
 		m := ProviderModel{
-			ProviderID: p.ID, Name: uniqueModelName(upstreamModel, 0),
+			ProviderID: p.ID, Name: uniqueModelName(p.ID, upstreamModel, 0),
 			PublicModel: publicModel, UpstreamModel: upstreamModel,
 			Priority: p.Priority, Weight: p.Weight, Status: p.Status, MarkupBPS: 10000,
 		}

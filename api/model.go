@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/grouter/grouter/model"
+	"github.com/grouter/grouter/relay"
 )
 
 // ProviderModelRequest configures one atomic model: a concrete provider model
@@ -56,7 +58,7 @@ func (r *ProviderModelRequest) normalizedBillingMode(modelType string) (string, 
 	}
 	if mode != model.BillingModeMedia {
 		switch modelType {
-		case model.ModelTypeAudio, model.ModelTypeMusic, model.ModelTypeSearch, model.ModelTypeFetch:
+		case model.ModelTypeAudio, model.ModelTypeMusic:
 		default:
 			return mode, false
 		}
@@ -64,27 +66,9 @@ func (r *ProviderModelRequest) normalizedBillingMode(modelType string) (string, 
 	return mode, true
 }
 
-func upstreamModelRequired(modelType string) bool {
-	switch modelType {
-	case model.ModelTypeSearch, model.ModelTypeFetch, model.ModelTypeSandbox, model.ModelTypeBrowser:
-		return false
-	default:
-		return true
-	}
-}
-
+func upstreamModelRequired(modelType string) bool { return model.IsGenerationModelType(modelType) }
 func providerSupportsModelType(providerType int, modelType string) bool {
-	switch providerType {
-	case model.ProviderTypeE2B, model.ProviderTypeCFSandbox, model.ProviderTypeBoxLite:
-		return modelType == model.ModelTypeSandbox
-	case model.ProviderTypeBrowserbase:
-		return modelType == model.ModelTypeBrowser
-	case model.ProviderTypeTavily, model.ProviderTypeExa:
-		return modelType == model.ModelTypeSearch || modelType == model.ModelTypeFetch
-	case model.ProviderTypeSearXNG:
-		return modelType == model.ModelTypeSearch
-	}
-	return modelType != model.ModelTypeSandbox && modelType != model.ModelTypeBrowser
+	return model.IsModelProviderType(providerType) && model.IsGenerationModelType(modelType)
 }
 
 func validateProviderModelBinding(providerID int, modelType, upstreamModel string) error {
@@ -109,7 +93,7 @@ func ListProviderModels(c *gin.Context) {
 	}
 	filtered := make([]model.ProviderModel, 0, len(models))
 	for _, item := range models {
-		if model.IsGenerationModelType(item.ModelType) {
+		if model.IsGenerationModelType(item.ModelType) && model.IsModelProviderType(item.Provider.Type) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -275,6 +259,62 @@ func DeleteProviderModel(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "deleted"})
+}
+
+// SetProviderModelStatus enables or disables a model from the list switch
+// without resubmitting its whole configuration.
+func SetProviderModelStatus(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	var req struct {
+		Status *int `json:"status" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || (*req.Status != 0 && *req.Status != 1) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be 0 or 1"})
+		return
+	}
+	if _, err := model.GetProviderModelByID(id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "model not found"})
+		return
+	}
+	if err := model.SetProviderModelStatus(id, *req.Status); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "updated"})
+}
+
+// modelHealthWindow is how far back route-editor latency figures look.
+const modelHealthWindow = time.Hour
+
+// ModelHealth reports, per atomic model id, recent median latencies from the
+// call logs and the live circuit-breaker state, so operators can order route
+// members by cost and speed and see which are cooling down.
+func ModelHealth(c *gin.Context) {
+	stats, err := model.GetModelLatencyStats(time.Now().Add(-modelHealthWindow))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	type entry struct {
+		model.ModelLatencyStats
+		Breaker *relay.MemberHealth `json:"breaker,omitempty"`
+	}
+	out := map[int]*entry{}
+	for _, s := range stats {
+		out[s.ProviderModelID] = &entry{ModelLatencyStats: s}
+	}
+	for id, h := range relay.MemberHealthSnapshot() {
+		h := h
+		if out[id] == nil {
+			out[id] = &entry{ModelLatencyStats: model.ModelLatencyStats{ProviderModelID: id}}
+		}
+		out[id].Breaker = &h
+	}
+	c.JSON(http.StatusOK, gin.H{"data": out, "window_seconds": int(modelHealthWindow.Seconds())})
 }
 
 // isDuplicateKeyErr reports whether err is a Postgres unique-constraint violation.

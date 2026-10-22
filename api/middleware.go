@@ -37,6 +37,34 @@ func SessionAuth() gin.HandlerFunc {
 	}
 }
 
+// AccountAuth admits a browser session or a management-scope API key, for the
+// account API that users may script: their API keys, wallet and logs.
+func AccountAuth() gin.HandlerFunc {
+	session := SessionAuth()
+	return func(c *gin.Context) {
+		token := extractBearerToken(c)
+		if token == "" || strings.HasPrefix(token, "gr-session-") {
+			session(c)
+			return
+		}
+		apiKey, err := model.AuthenticateManagementApiKey(token)
+		if errors.Is(err, model.ErrApiKeyScope) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "this endpoint requires a management API key"})
+			c.Abort()
+			return
+		}
+		if err != nil || apiKey == nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired API key"})
+			c.Abort()
+			return
+		}
+		// is_admin stays false: a management key acts only on its own account
+		c.Set("token_id", apiKey.ID)
+		c.Set("user_id", apiKey.UserID)
+		c.Next()
+	}
+}
+
 func AdminOnly() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !c.GetBool("is_admin") {
@@ -72,6 +100,11 @@ func TokenAuth() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		if errors.Is(err, model.ErrApiKeyScope) {
+			c.JSON(http.StatusForbidden, gin.H{"error": map[string]string{"message": "management API keys cannot call model endpoints", "type": "permission_error"}})
+			c.Abort()
+			return
+		}
 		if err != nil || token == nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": map[string]string{"message": "invalid or expired API key", "type": "invalid_request_error"}})
 			c.Abort()
@@ -94,6 +127,7 @@ func setUserAccessPolicy(c *gin.Context, userID int) error {
 	if err != nil {
 		return err
 	}
+	c.Set("direct_model_access", policy.IsAdmin)
 	c.Set("model_access_restricted", policy.Restricted)
 	c.Set("allowed_models", policy.AllowedModels)
 	c.Set("user_group_id", policy.UserGroupID)
@@ -111,7 +145,7 @@ func requestAllowsModel(c *gin.Context, name string) bool {
 		return false
 	}
 	models, ok := allowed.(map[string]bool)
-	return ok && models[name]
+	return ok && model.AllowListPermits(models, name)
 }
 
 func extractBearerToken(c *gin.Context) string {

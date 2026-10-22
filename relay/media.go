@@ -195,7 +195,7 @@ func createMedia(c *gin.Context, kind *mediaKind) {
 	}
 	req.AudioList = sources
 
-	route, err := resolveRoute(req.Model)
+	route, err := resolveRoute(c, req.Model)
 	if err != nil || routeType(route) != kind.callType || len(route.Members) == 0 {
 		mediaError(c, http.StatusNotFound, "no available "+kind.label+" provider for model: "+req.Model)
 		return
@@ -365,52 +365,70 @@ func generateMediaThroughRoute(kind *mediaKind, req *MediaRequest, route *model.
 	groups, memberByProvider := buildRouting(route.Members)
 
 	routeErr := &RouteError{}
-	for _, group := range groups {
-		for _, p := range weightedShuffle(group) {
-			atomic := memberByProvider[p.ID].ProviderModel
-			relayReq, variant, prepareErr := prepareMediaRequest(kind, req, &atomic)
-			if prepareErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "request_variant_error", Message: prepareErr.Error()})
-				continue
-			}
-			sellingPricing, pricingErr := resolveRoutePricing(route, mediaPricingContext(kind, relayReq))
-			if pricingErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "selling_price_error", Message: pricingErr.Error()})
-				continue
-			}
-
-			log.Printf("relay: %s model=%s -> %s provider=%d(%s) priority=%d",
-				kind.label, req.Model, variant.UpstreamModel, p.ID, p.Name, p.Priority)
-
-			result, served, err := kind.generate(GetProvider(&p), &p, relayReq)
-			if err == nil && served && len(result.Inline) > 0 {
-				// This upstream answered with the audio itself. Landing it in
-				// storage here, inside the loop, means a storage failure is
-				// just another failed attempt and routing moves on.
-				err = storeInlineMedia(result, requestID, kind.callType)
-			}
-			if !served {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{
-					Provider: p.Name,
-					Type:     "unsupported_provider",
-					Message:  fmt.Sprintf("provider %s does not support %s generation", p.Name, kind.label),
-				})
-				continue
-			}
-			if err != nil {
-				attempt, ok := err.(*UpstreamError)
-				if !ok {
-					attempt = &UpstreamError{Type: "upstream_error", Message: err.Error()}
+	plan := newRoutePlan(route)
+	for _, tier := range plan.tiers() {
+		for _, group := range groups {
+			for _, p := range weightedShuffle(group) {
+				if !plan.admit(tier, p.ID, memberByProvider[p.ID].ProviderModel.ID) {
+					continue
 				}
-				attempt.Provider = p.Name
-				routeErr.Attempts = append(routeErr.Attempts, attempt)
-				log.Printf("relay: %s provider=%d(%s) failed: %v, trying next", kind.label, p.ID, p.Name, err)
-				continue
+				atomic := memberByProvider[p.ID].ProviderModel
+				relayReq, variant, prepareErr := prepareMediaRequest(kind, req, &atomic)
+				if prepareErr != nil {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "request_variant_error", Message: prepareErr.Error()})
+					continue
+				}
+				sellingPricing, pricingErr := resolveRoutePricing(route, mediaPricingContext(kind, relayReq))
+				if pricingErr != nil {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "selling_price_error", Message: pricingErr.Error()})
+					continue
+				}
+				loses := mediaLoses(kind, relayReq, &p, &atomic, route, variant.Pricing, sellingPricing)
+				if skip, blocked := plan.deferLoss(tier, p.ID, loses); skip {
+					if blocked {
+						routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "loss_blocked", Message: (&blockedLossError{provider: p.Name}).Error()})
+					}
+					continue
+				}
+
+				log.Printf("relay: %s model=%s -> %s provider=%d(%s) priority=%d",
+					kind.label, req.Model, variant.UpstreamModel, p.ID, p.Name, p.Priority)
+
+				result, served, err := kind.generate(GetProvider(&p), &p, relayReq)
+				if served {
+					// Recorded before storage: a storage failure is not the upstream's
+					recordMemberOutcome(atomic.ID, err)
+				}
+				if err == nil && served && len(result.Inline) > 0 {
+					// This upstream answered with the audio itself. Landing it in
+					// storage here, inside the loop, means a storage failure is
+					// just another failed attempt and routing moves on.
+					err = storeInlineMedia(result, requestID, kind.callType)
+				}
+				if !served {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{
+						Provider: p.Name,
+						Type:     "unsupported_provider",
+						Message:  fmt.Sprintf("provider %s does not support %s generation", p.Name, kind.label),
+					})
+					continue
+				}
+				if err != nil {
+					attempt, ok := err.(*UpstreamError)
+					if !ok {
+						attempt = &UpstreamError{Type: "upstream_error", Message: err.Error()}
+					}
+					attempt.Provider = p.Name
+					routeErr.Attempts = append(routeErr.Attempts, attempt)
+					log.Printf("relay: %s provider=%d(%s) failed: %v, trying next", kind.label, p.ID, p.Name, err)
+					continue
+				}
+				result.Pricing = variant.Pricing
+				result.SellingPricing = sellingPricing
+				result.UpstreamModel = variant.UpstreamModel
+				result.LossRouted = loses
+				return result, &p, &atomic, nil
 			}
-			result.Pricing = variant.Pricing
-			result.SellingPricing = sellingPricing
-			result.UpstreamModel = variant.UpstreamModel
-			return result, &p, &atomic, nil
 		}
 	}
 
@@ -421,9 +439,13 @@ func preflightMediaRequest(kind *mediaKind, req *MediaRequest, route *model.Mode
 	routeErr := &RouteError{}
 	for i := range route.Members {
 		atomic := &route.Members[i].ProviderModel
-		relayReq, _, err := prepareMediaRequest(kind, req, atomic)
+		relayReq, variant, err := prepareMediaRequest(kind, req, atomic)
 		if err == nil {
-			_, err = resolveRoutePricing(route, mediaPricingContext(kind, relayReq))
+			var selling *resolvedPricing
+			selling, err = resolveRoutePricing(route, mediaPricingContext(kind, relayReq))
+			if err == nil && route.BlockLossRouting && mediaLoses(kind, relayReq, &atomic.Provider, atomic, route, variant.Pricing, selling) {
+				err = &blockedLossError{provider: atomic.Provider.Name}
+			}
 		}
 		if err == nil {
 			return nil
@@ -728,22 +750,24 @@ func logMediaCall(kind *mediaKind, req MediaRequest, p *model.Provider, atomic *
 	}
 
 	entry := &model.CallLog{
-		Model:         req.Model,
-		UpstreamModel: result.UpstreamModel,
-		RouteName:     realRouteName(route),
-		CallType:      kind.callType,
-		RequestID:     requestID,
-		ProviderID:    p.ID,
-		ProviderName:  p.Name,
-		ApiKeyID:      toInt(apiKeyID),
-		ApiKeyName:    toString(apiKeyName),
-		AppName:       appName,
-		AppURL:        appURL,
-		Async:         req.IsAsync(),
-		DurationMs:    time.Since(start).Milliseconds(),
-		Status:        "success",
-		MarkupBPS:     int(routeMarkupBPS(route)),
-		BillingMode:   billingMode,
+		Model:           req.Model,
+		UpstreamModel:   result.UpstreamModel,
+		RouteName:       realRouteName(route),
+		CallType:        kind.callType,
+		RequestID:       requestID,
+		ProviderID:      p.ID,
+		ProviderModelID: atomic.ID,
+		ProviderName:    p.Name,
+		ApiKeyID:        toInt(apiKeyID),
+		ApiKeyName:      toString(apiKeyName),
+		AppName:         appName,
+		AppURL:          appURL,
+		Async:           req.IsAsync(),
+		DurationMs:      time.Since(start).Milliseconds(),
+		Status:          "success",
+		MarkupBPS:       int(routeMarkupBPS(route)),
+		BillingMode:     billingMode,
+		LossRouted:      result.LossRouted,
 	}
 	if entry.UpstreamModel == "" {
 		entry.UpstreamModel = atomic.UpstreamModel

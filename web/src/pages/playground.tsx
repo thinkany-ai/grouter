@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { SendHorizontal, Trash2, Loader2, XCircle, Plus, X, Braces, AudioLines } from "lucide-react"
-import { listApiKeys, listPlaygroundModels, type ApiKey } from "@/lib/api"
+import { getRuntimeMeta, isCallableApiKey, listApiKeys, listPlaygroundModels, type ApiKey } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
+import { makeCurl } from "@/lib/curl"
+import { PlaygroundCurl } from "@/components/playground-curl"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
@@ -35,12 +38,8 @@ const MEDIA_MODEL_GROUPS = [
   { type: "music", groupLabel: "Music models", badge: "Music generation", emptyHint: "Describe the music to generate. Rendering can take a while.", placeholder: "Upbeat lo-fi hip hop with a warm Rhodes piano…" },
 ] as const
 
-const TOOL_MODEL_GROUPS = [
-  { type: "search", groupLabel: "Search models", badge: "Web search", emptyHint: "Enter a query to search the web.", placeholder: "What changed in the latest gRouter release?" },
-  { type: "fetch", groupLabel: "Fetch models", badge: "Web fetch", emptyHint: "Enter one URL per line to extract page content.", placeholder: "https://example.com/docs" },
-] as const
 
-const NON_CHAT_MODEL_GROUPS = [...MEDIA_MODEL_GROUPS, ...TOOL_MODEL_GROUPS]
+const NON_CHAT_MODEL_GROUPS = MEDIA_MODEL_GROUPS
 
 // Markdown rendering for assistant replies, styled inline (no typography plugin)
 function Markdown({ children }: { children: string }) {
@@ -73,6 +72,7 @@ interface ChatMessage { role: "user" | "assistant"; content: string; reasoning?:
 interface LastCall { promptTokens: number; cachedTokens: number; completionTokens: number; durationMs: number; usageText?: string }
 export default function PlaygroundPage() {
   const { t } = useI18n()
+  const { user } = useAuth()
   const { toast } = useToast()
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([])
   const [models, setModels] = useState<PlaygroundModel[]>([])
@@ -87,29 +87,38 @@ export default function PlaygroundPage() {
   const [error, setError] = useState<string | null>(null)
   const [jsonView, setJsonView] = useState<{ title: string; data: unknown } | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const [mode, setMode] = useState<"chat" | "curl">("chat")
+  // Bumped on each switch to cURL mode so the editor restarts from the
+  // current chat settings instead of keeping a stale command
+  const [curl, setCurl] = useState({ command: "", version: 0 })
+  const [apiBaseURL, setApiBaseURL] = useState(`${window.location.origin}/api/v1`)
+
+  useEffect(() => {
+    getRuntimeMeta().then((meta) => { if (meta.api_base_url) setApiBaseURL(meta.api_base_url.replace(/\/+$/, "")) }).catch(() => {})
+  }, [])
 
   const load = useCallback(async () => {
     try {
       const [keys, list] = await Promise.all([listApiKeys(), listPlaygroundModels()])
-      setApiKeys(keys.filter(k => k.status === 1))
+      const callable = keys.filter(k => isCallableApiKey(k, user?.id))
+      setApiKeys(callable)
       // Both public routes and atomic models are callable. Keeping both here
       // is especially important for audio providers, which are often tested
       // directly before a public route is created.
-      const supported = list.filter(model => model.type !== "browser" && model.type !== "sandbox")
+      const supported = list.filter(model => ["chat", "image", "video", "audio", "music"].includes(model.type))
       setModels(supported)
-      setSelectedKey(k => k || (keys.find(x => x.status === 1)?.key ?? ""))
+      setSelectedKey(k => callable.some(x => x.key === k) ? k : (callable[0]?.key ?? ""))
       setSelectedModel(m => m || (supported[0]?.name ?? ""))
     } catch (err) {
       toast({ title: t("Failed to load playground data"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
     }
-  }, [toast, t])
+  }, [toast, t, user?.id])
   useEffect(() => { load() }, [load])
 
   const modelType = useMemo(() => models.find(m => m.name === selectedModel)?.type ?? "chat", [models, selectedModel])
   // Non-null for the media types, and what drives their prompts and badges
   const mediaGroup = MEDIA_MODEL_GROUPS.find(g => g.type === modelType)
-  const toolGroup = TOOL_MODEL_GROUPS.find(g => g.type === modelType)
-  const surfaceGroup = mediaGroup ?? toolGroup
+  const surfaceGroup = mediaGroup
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }) }, [messages, sending])
 
@@ -146,13 +155,10 @@ export default function PlaygroundPage() {
     if (Object.keys(providerParams).length) payload.params = providerParams
     return payload
   }
-  const webToolPayload = (text: string) => {
-    const payload: Record<string, unknown> = modelType === "search"
-      ? { model: selectedModel, query: text }
-      : { model: selectedModel, urls: text.split(/\r?\n/).map(value => value.trim()).filter(Boolean) }
-    const standard = modelType === "search"
-      ? new Set(["max_results", "mode", "topic", "time_range", "start_date", "end_date", "include_domains", "exclude_domains", "language", "country", "safe_search", "include_content"])
-      : new Set(["format", "mode", "max_characters"])
+  const chatPayload = (text: string) => {
+    const history = [...messages.filter(m => !m.images && m.content), { role: "user" as const, content: text }]
+    const payload: Record<string, unknown> = { model: selectedModel, messages: history.map(m => ({ role: m.role, content: m.content })), stream: true }
+    const standard = new Set(["temperature", "top_p", "max_tokens", "stop", "provider", "prompt_cache_key", "tools", "tool_choice", "parallel_tool_calls"])
     const providerParams: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(extraPayload())) {
       if (standard.has(key)) payload[key] = value
@@ -161,26 +167,20 @@ export default function PlaygroundPage() {
     if (Object.keys(providerParams).length) payload.params = providerParams
     return payload
   }
-
-  const webToolMarkdown = (body: Record<string, unknown>) => {
-    const results = Array.isArray(body.results) ? body.results as Record<string, unknown>[] : []
-    const sections = results.map((item, index) => {
-      const url = typeof item.url === "string" ? item.url : ""
-      const rawTitle = typeof item.title === "string" && item.title ? item.title : url || `Result ${index + 1}`
-      const title = rawTitle.replaceAll("[", "").replaceAll("]", "")
-      const heading = url ? `### [${title}](${url})` : `### ${title}`
-      const content = modelType === "fetch"
-        ? (typeof item.content === "string" ? item.content : "")
-        : (typeof item.snippet === "string" && item.snippet ? item.snippet : typeof item.content === "string" ? item.content : "")
-      return `${heading}\n\n${content}`.trim()
-    })
-    const answer = typeof body.answer === "string" && body.answer ? body.answer : ""
-    const failed = Array.isArray(body.failed_results)
-      ? (body.failed_results as Record<string, unknown>[]).map(item => `- ${String(item.url ?? "")}: ${String(item.error ?? "Request failed")}`)
-      : []
-    return [answer, ...sections, failed.length ? `### Failed URLs\n\n${failed.join("\n")}` : ""].filter(Boolean).join("\n\n") || t("(empty response)")
+  // The cURL equivalent of sending the composer's text (or a sample prompt)
+  // with the current key, model, params and conversation
+  const currentCurl = () => {
+    const text = input.trim() || (mediaGroup ? t(mediaGroup.placeholder) : "Hello")
+    const key = selectedKey || "YOUR_API_KEY"
+    if (MEDIA_JOB_PATHS[modelType]) return makeCurl(`${apiBaseURL}/${MEDIA_JOB_PATHS[modelType]}`, key, mediaPayload(text))
+    if (modelType === "image") return makeCurl(`${apiBaseURL}/images/generations`, key, mediaPayload(text))
+    return makeCurl(`${apiBaseURL}/chat/completions`, key, chatPayload(text))
   }
-
+  const switchMode = (next: "chat" | "curl") => {
+    if (next === mode || sending) return
+    if (next === "curl") setCurl(prev => ({ command: currentCurl(), version: prev.version + 1 }))
+    setMode(next)
+  }
   const send = async () => {
     const text = input.trim()
     if (!text || sending) return
@@ -191,20 +191,7 @@ export default function PlaygroundPage() {
     setSending(true)
     const started = performance.now()
     try {
-      if (modelType === "search" || modelType === "fetch") {
-        const toolPayload = webToolPayload(text)
-        setMessages(prev => [...prev, { role: "user", content: text, raw: toolPayload }])
-        const res = await fetch(`/api/v1/web/${modelType}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${selectedKey}`, "X-App-Name": "playground" },
-          body: JSON.stringify(toolPayload),
-        })
-        const body = await res.json()
-        if (!res.ok) throw new Error(body?.error?.message || `API error ${res.status}`)
-        const resultCount = Number(body?.usage?.results ?? body?.results?.length ?? 0)
-        setMessages(prev => [...prev, { role: "assistant", content: webToolMarkdown(body), raw: body }])
-        setLastCall({ promptTokens: 0, cachedTokens: 0, completionTokens: 0, durationMs: Math.round(performance.now() - started), usageText: `${resultCount.toLocaleString()} ${t("results")}` })
-      } else if (MEDIA_JOB_PATHS[modelType]) {
+      if (MEDIA_JOB_PATHS[modelType]) {
         const jobPath = MEDIA_JOB_PATHS[modelType]
         const jobPayload = mediaPayload(text)
         setMessages(prev => [...prev, { role: "user", content: text, raw: jobPayload }])
@@ -241,15 +228,7 @@ export default function PlaygroundPage() {
         setMessages(prev => [...prev, { role: "assistant", content: images.length ? "" : t("(no images returned)"), images, raw: body }])
         setLastCall({ promptTokens: body.usage?.input_tokens ?? 0, cachedTokens: 0, completionTokens: body.usage?.output_tokens ?? 0, durationMs: Math.round(performance.now() - started) })
       } else {
-        const history = [...messages.filter(m => !m.images && m.content), { role: "user" as const, content: text }]
-        const payload: Record<string, unknown> = { model: selectedModel, messages: history.map(m => ({ role: m.role, content: m.content })), stream: true }
-        const standard = new Set(["temperature", "top_p", "max_tokens", "stop", "provider", "prompt_cache_key", "tools", "tool_choice", "parallel_tool_calls"])
-        const providerParams: Record<string, unknown> = {}
-        for (const [key, value] of Object.entries(extraPayload())) {
-          if (standard.has(key)) payload[key] = value
-          else providerParams[key] = value
-        }
-        if (Object.keys(providerParams).length) payload.params = providerParams
+        const payload = chatPayload(text)
         setMessages(prev => [...prev, { role: "user", content: text, raw: payload }, { role: "assistant", content: "" }])
         const res = await fetch("/api/v1/chat/completions", {
           method: "POST",
@@ -321,7 +300,13 @@ export default function PlaygroundPage() {
       <div><h1 className="text-2xl font-bold tracking-tight">{t("Playground")}</h1><p className="text-muted-foreground">{t("Send real requests through the relay API to debug models and routes.")}</p></div>
     </div>
 
-    <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[280px_1fr]">
+    <div className="flex w-fit items-center rounded-lg border bg-muted/35 p-1" role="tablist" aria-label={t("Debug mode")}>
+      {([["chat", "Conversation mode"], ["curl", "cURL mode"]] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={mode === value} disabled={sending} onClick={() => switchMode(value)} className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors disabled:opacity-60 ${mode === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{t(label)}</button>)}
+    </div>
+
+    {mode === "curl" && <PlaygroundCurl key={curl.version} initial={curl.command} apiBaseURL={apiBaseURL} />}
+
+    <div className={`min-h-0 flex-1 gap-4 lg:grid-cols-[280px_1fr] ${mode === "chat" ? "grid" : "hidden"}`}>
       {/* Config panel */}
       <div className="max-h-full space-y-4 self-start overflow-y-auto rounded-lg border bg-card p-4">
         <div className="grid gap-2"><Label>{t("API Key")}</Label>

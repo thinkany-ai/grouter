@@ -155,7 +155,7 @@ export default function LogsPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t("Logs")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{t("Request Logs")}</h1>
           <p className="text-muted-foreground">
             {t("Recent requests through the relay API.")}
           </p>
@@ -297,6 +297,7 @@ export default function LogsPage() {
                     <div className="flex items-center gap-1.5 font-medium">
                       {entry.model || entry.route_name || "-"}
                       {(isImage || media || isWebTool) && <Badge variant="secondary">{entry.call_type}</Badge>}
+                      {entry.loss_routed && <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-300">{t("Served at a loss")}</Badge>}
                       <DetailTip title={t("Model details")} rows={modelRows} />
                     </div>
                   </TableCell>

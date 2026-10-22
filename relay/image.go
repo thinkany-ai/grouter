@@ -145,7 +145,7 @@ func ImagesGenerations(c *gin.Context) {
 	}
 	req.ImageList = images
 
-	route, err := resolveRoute(req.Model)
+	route, err := resolveRoute(c, req.Model)
 	if err != nil || routeType(route) != model.ModelTypeImage || len(route.Members) == 0 {
 		mediaError(c, http.StatusNotFound, "no available image provider for model: "+req.Model)
 		return
@@ -201,47 +201,64 @@ func generateThroughRoute(req *ImageRequest, route *model.ModelRoute) (*ImageRes
 	groups, memberByProvider := buildRouting(route.Members)
 
 	routeErr := &RouteError{}
-	for _, group := range groups {
-		for _, p := range weightedShuffle(group) {
-			adapter, ok := GetProvider(&p).(ImageProvider)
-			if !ok {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{
-					Provider: p.Name,
-					Type:     "unsupported_provider",
-					Message:  fmt.Sprintf("provider %s does not support image generation", p.Name),
-				})
-				continue
-			}
-			atomic := memberByProvider[p.ID].ProviderModel
-			relayReq, variant, prepareErr := prepareImageRequest(req, &atomic)
-			if prepareErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "request_variant_error", Message: prepareErr.Error()})
-				continue
-			}
-			sellingPricing, pricingErr := resolveRoutePricing(route, imagePricingContext(relayReq))
-			if pricingErr != nil {
-				routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "selling_price_error", Message: pricingErr.Error()})
-				continue
-			}
-
-			log.Printf("relay: image model=%s -> %s provider=%d(%s) priority=%d",
-				req.Model, variant.UpstreamModel, p.ID, p.Name, p.Priority)
-
-			result, err := adapter.GenerateImage(&p, relayReq)
-			if err != nil {
-				attempt, ok := err.(*UpstreamError)
-				if !ok {
-					attempt = &UpstreamError{Type: "upstream_error", Message: err.Error()}
+	plan := newRoutePlan(route)
+	for _, tier := range plan.tiers() {
+		for _, group := range groups {
+			for _, p := range weightedShuffle(group) {
+				if !plan.admit(tier, p.ID, memberByProvider[p.ID].ProviderModel.ID) {
+					continue
 				}
-				attempt.Provider = p.Name
-				routeErr.Attempts = append(routeErr.Attempts, attempt)
-				log.Printf("relay: image provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
-				continue
+				adapter, ok := GetProvider(&p).(ImageProvider)
+				if !ok {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{
+						Provider: p.Name,
+						Type:     "unsupported_provider",
+						Message:  fmt.Sprintf("provider %s does not support image generation", p.Name),
+					})
+					continue
+				}
+				atomic := memberByProvider[p.ID].ProviderModel
+				relayReq, variant, prepareErr := prepareImageRequest(req, &atomic)
+				if prepareErr != nil {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "request_variant_error", Message: prepareErr.Error()})
+					continue
+				}
+				sellingPricing, pricingErr := resolveRoutePricing(route, imagePricingContext(relayReq))
+				if pricingErr != nil {
+					routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "selling_price_error", Message: pricingErr.Error()})
+					continue
+				}
+				loses := imageLoses(relayReq, &atomic, route, variant.Pricing, sellingPricing)
+				if skip, blocked := plan.deferLoss(tier, p.ID, loses); skip {
+					if blocked {
+						routeErr.Attempts = append(routeErr.Attempts, &UpstreamError{Provider: p.Name, Type: "loss_blocked", Message: (&blockedLossError{provider: p.Name}).Error()})
+					}
+					continue
+				}
+
+				log.Printf("relay: image model=%s -> %s provider=%d(%s) priority=%d",
+					req.Model, variant.UpstreamModel, p.ID, p.Name, p.Priority)
+
+				// Media calls are never retried on the same member: an upstream that
+				// already accepted the job would generate (and bill) it twice.
+				result, err := adapter.GenerateImage(&p, relayReq)
+				recordMemberOutcome(atomic.ID, err)
+				if err != nil {
+					attempt, ok := err.(*UpstreamError)
+					if !ok {
+						attempt = &UpstreamError{Type: "upstream_error", Message: err.Error()}
+					}
+					attempt.Provider = p.Name
+					routeErr.Attempts = append(routeErr.Attempts, attempt)
+					log.Printf("relay: image provider=%d(%s) failed: %v, trying next", p.ID, p.Name, err)
+					continue
+				}
+				result.Pricing = variant.Pricing
+				result.SellingPricing = sellingPricing
+				result.UpstreamModel = variant.UpstreamModel
+				result.LossRouted = loses
+				return result, &p, &atomic, nil
 			}
-			result.Pricing = variant.Pricing
-			result.SellingPricing = sellingPricing
-			result.UpstreamModel = variant.UpstreamModel
-			return result, &p, &atomic, nil
 		}
 	}
 
@@ -252,9 +269,13 @@ func preflightImageRequest(req *ImageRequest, route *model.ModelRoute) error {
 	routeErr := &RouteError{}
 	for i := range route.Members {
 		atomic := &route.Members[i].ProviderModel
-		relayReq, _, err := prepareImageRequest(req, atomic)
+		relayReq, variant, err := prepareImageRequest(req, atomic)
 		if err == nil {
-			_, err = resolveRoutePricing(route, imagePricingContext(relayReq))
+			var selling *resolvedPricing
+			selling, err = resolveRoutePricing(route, imagePricingContext(relayReq))
+			if err == nil && route.BlockLossRouting && imageLoses(relayReq, atomic, route, variant.Pricing, selling) {
+				err = &blockedLossError{provider: atomic.Provider.Name}
+			}
 		}
 		if err == nil {
 			return nil
@@ -420,6 +441,7 @@ func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderMod
 		CallType:           model.ModelTypeImage,
 		RequestID:          requestID,
 		ProviderID:         p.ID,
+		ProviderModelID:    atomic.ID,
 		ProviderName:       p.Name,
 		ApiKeyID:           toInt(apiKeyID),
 		ApiKeyName:         toString(apiKeyName),
@@ -431,6 +453,7 @@ func logImageCall(req ImageRequest, p *model.Provider, atomic *model.ProviderMod
 		DurationMs:         time.Since(start).Milliseconds(),
 		Status:             "success",
 		MarkupBPS:          int(routeMarkupBPS(route)),
+		LossRouted:         result.LossRouted,
 	}
 	if entry.UpstreamModel == "" {
 		entry.UpstreamModel = atomic.UpstreamModel

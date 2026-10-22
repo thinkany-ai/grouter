@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react"
 import {
   type ApiKey,
+  type ApiKeyScope,
   listApiKeys,
   createApiKey,
   updateApiKey,
@@ -28,6 +29,9 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
+import { Switch } from "@/components/ui/switch"
+import { FilterTabs } from "@/components/filter-tabs"
+import { toggleInSet } from "@/lib/connectivity"
 import { DataPagination, RefreshButton } from "@/components/data-list-controls"
 import { PAGE_SIZE } from "@/lib/pagination"
 import { useToast } from "@/components/ui/toast"
@@ -87,11 +91,17 @@ function localDateTimeInputMin(): string {
   return local.toISOString().slice(0, 16)
 }
 
+const SCOPE_LABELS: Record<ApiKeyScope, string> = { inference: "Model access", management: "Account management", admin: "User management" }
+
 export default function TokensPage() {
   const { toast } = useToast()
   const { t } = useI18n()
+  // Expiry is judged against page-load time; a reload refreshes it
+  const [now] = useState(() => Date.now())
   const { user } = useAuth()
   const [tokens, setTokens] = useState<ApiKey[]>([])
+  const [scopeFilter, setScopeFilter] = useState<"all" | ApiKeyScope>("all")
+  const [togglingIds, setTogglingIds] = useState<Set<number>>(new Set())
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(1)
 
@@ -100,9 +110,10 @@ export default function TokensPage() {
   const [createName, setCreateName] = useState("")
   const [createLimit, setCreateLimit] = useState("")
   const [createExpiry, setCreateExpiry] = useState("")
+  const [createScope, setCreateScope] = useState<ApiKeyScope>("inference")
   const [creating, setCreating] = useState(false)
 
-  const [sortKey, setSortKey] = useState<SortKey>("last_used_at")
+  const [sortKey, setSortKey] = useState<SortKey>("created_at")
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc")
 
   // Edit dialog state
@@ -147,14 +158,20 @@ export default function TokensPage() {
     try {
       await createApiKey({
         name: createName.trim(),
-        limit_micro_usd: Math.round(limitUSD * 1_000_000),
+        limit_micro_usd: createScope === "inference" ? Math.round(limitUSD * 1_000_000) : 0,
         expired_at: createExpiry ? new Date(createExpiry).toISOString() : null,
+        scope: createScope,
       })
       toast({ title: t("API key created"), description: t("New API key has been created successfully.") })
       setCreateOpen(false)
       setCreateName("")
       setCreateLimit("")
       setCreateExpiry("")
+      setCreateScope("inference")
+      // Show the new key where it lands: first row of the newest-first view
+      setSortKey("created_at")
+      setSortDirection("desc")
+      setPage(1)
       await loadTokens()
     } catch (err) {
       toast({
@@ -208,21 +225,28 @@ export default function TokensPage() {
     }
   }
 
+  // Flip the switch immediately and roll back if the update fails, without
+  // reloading the list
   async function handleToggleStatus(token: ApiKey) {
     const newStatus = token.status === 1 ? 0 : 1
+    const setStatus = (status: number) => setTokens((list) => list.map((item) => item.id === token.id ? { ...item, status } : item))
+    setStatus(newStatus)
+    setTogglingIds((ids) => toggleInSet(ids, token.id, true))
     try {
       await updateApiKey(token.id, { status: newStatus })
       toast({
         title: t("Status updated"),
         description: newStatus === 1 ? t('API key "{name}" is now enabled.', { name: token.name }) : t('API key "{name}" is now disabled.', { name: token.name }),
       })
-      await loadTokens()
     } catch (err) {
+      setStatus(token.status)
       toast({
         title: t("Failed to update status"),
         description: err instanceof Error ? err.message : t("Unknown error"),
         variant: "destructive",
       })
+    } finally {
+      setTogglingIds((ids) => toggleInSet(ids, token.id, false))
     }
   }
 
@@ -267,7 +291,10 @@ export default function TokensPage() {
       : <ArrowUp className="h-3.5 w-3.5" />
   }
 
-  const sortedTokens = [...tokens].sort((a, b) => {
+  // Only key types the user actually has get a tab
+  const scopeTabs = (["inference", "management", "admin"] as const).filter((scope) => tokens.some((token) => (token.scope || "inference") === scope))
+  const filteredTokens = scopeFilter === "all" ? tokens : tokens.filter((token) => (token.scope || "inference") === scopeFilter)
+  const sortedTokens = [...filteredTokens].sort((a, b) => {
     const aValue = a[sortKey] ? new Date(a[sortKey] as string).getTime() : null
     const bValue = b[sortKey] ? new Date(b[sortKey] as string).getTime() : null
     if (aValue === null && bValue === null) {
@@ -300,6 +327,12 @@ export default function TokensPage() {
         </div>
       </div>
 
+      {scopeTabs.length > 1 && <FilterTabs
+        value={scopeFilter}
+        onChange={(value) => { setScopeFilter(value); setPage(1) }}
+        label="Key type"
+        options={[{ value: "all", label: "All" }, ...scopeTabs.map((scope) => ({ value: scope, label: SCOPE_LABELS[scope] }))]}
+      />}
       <div className="data-panel">
         <Table>
           <TableHeader>
@@ -338,7 +371,13 @@ export default function TokensPage() {
             ) : (
               visibleTokens.map((token) => (
                 <TableRow key={token.id}>
-                  <TableCell className="font-medium">{token.name}</TableCell>
+                  <TableCell className="font-medium">
+                    <div className="flex items-center gap-2">
+                      {token.name}
+                      {token.scope === "management" && <Badge variant="outline">{t("Account management")}</Badge>}
+                      {token.scope === "admin" && <Badge variant="outline">{t("User management")}</Badge>}
+                    </div>
+                  </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
                       <code className="text-sm text-muted-foreground">
@@ -355,13 +394,16 @@ export default function TokensPage() {
                     </div>
                   </TableCell>
                   <TableCell>
-                    <Badge
-                      variant={token.status === 1 ? "default" : "secondary"}
-                      className="cursor-pointer"
-                      onClick={() => handleToggleStatus(token)}
-                    >
-                      {token.status === 1 ? t("Enabled") : t("Disabled")}
-                    </Badge>
+                    {token.expired_at && new Date(token.expired_at).getTime() <= now
+                      // Expiry overrides the switch: toggling cannot make the key usable again
+                      ? <Badge variant="destructive" title={t("This API key has expired and can no longer authenticate requests.")}>{t("Expired")}</Badge>
+                      : <Switch
+                          checked={token.status === 1}
+                          disabled={togglingIds.has(token.id)}
+                          onCheckedChange={() => handleToggleStatus(token)}
+                          aria-label={token.status === 1 ? t("Enabled") : t("Disabled")}
+                          title={token.status === 1 ? t("Enabled") : t("Disabled")}
+                        />}
                   </TableCell>
                   <TableCell className="whitespace-nowrap font-mono text-sm tabular-nums">
                     {formatMoney(token.spent_micro_usd)} / {token.limit_micro_usd > 0 ? formatMoney(token.limit_micro_usd) : t("Unlimited")}
@@ -423,8 +465,32 @@ export default function TokensPage() {
                 }}
               />
             </div>
+            <div className="grid gap-2">
+              <Label>{t("Key type")}</Label>
+              <div className="flex w-fit items-center rounded-lg border bg-muted/35 p-1" role="tablist" aria-label={t("Key type")}>
+                {([["inference", "Model access"], ["management", "Account management"], ...(user?.is_admin ? [["admin", "User management"]] as const : [])] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={createScope === value}
+                    onClick={() => setCreateScope(value)}
+                    className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${createScope === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {createScope === "inference"
+                  ? t("Calls the model endpoints under /api/v1. It cannot manage your account.")
+                  : createScope === "management"
+                  ? t("Manages your API keys, wallet and request logs through the account API. It cannot call models.")
+                  : t("Manages every user through /api/admin: create users, issue their keys, credit wallets, read usage. Keep it on your servers only; it stops working if you lose the administrator role.")}
+              </p>
+            </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="grid gap-2">
+              {createScope === "inference" && <div className="grid gap-2">
                 <Label htmlFor="create-limit">{t("Spending limit (USD)")}</Label>
                 <Input
                   id="create-limit"
@@ -437,7 +503,7 @@ export default function TokensPage() {
                   onChange={(e) => setCreateLimit(e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">{t("Leave blank for unlimited usage.")}</p>
-              </div>
+              </div>}
               <div className="grid gap-2">
                 <Label htmlFor="create-expiry">{t("Expires")}</Label>
                 <Input

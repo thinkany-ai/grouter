@@ -247,7 +247,14 @@ func falBuildVideoRequest(req *VideoRequest) (upstreamModel string, body []byte,
 		canonical[sourceField] = sourceValue
 	}
 	applyVideoLastFrameParam(canonical, req, "end_image_url")
-	applyVideoReferenceParams(canonical, req, "reference_image_urls", "reference_audio_urls", "reference_video_urls")
+	imageField, audioField, videoField := "reference_image_urls", "reference_audio_urls", "reference_video_urls"
+	// Seedance's reference endpoint uses different names from MiniMax.
+	// Choose defaults from the resolved upstream endpoint, not the public
+	// gateway alias; explicit adapter directives still take precedence.
+	if strings.Trim(upstreamModel, "/") == "bytedance/seedance-2.5/reference-to-video" {
+		imageField, audioField, videoField = "image_urls", "audio_urls", "video_urls"
+	}
+	applyVideoReferenceParams(canonical, req, imageField, audioField, videoField)
 	applyCommonVideoParams(canonical, req)
 	body = mergeExtraParams(body, canonical)
 	return upstreamModel, mergeExtraParams(body, req.ExtraParams), nil

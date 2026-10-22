@@ -201,5 +201,5 @@ function StorageSettings() {
 
 function AboutSettings() {
   const { t } = useI18n()
-  return <div className="max-w-2xl space-y-6"><PageHeader title={t("About")} description={t("gRouter is a unified AI model gateway.")} /><div className="rounded-xl border bg-card p-5"><div className="flex items-center gap-3"><img src="/logo.png" alt="gRouter" className="size-9" /><div><p className="font-semibold">gRouter</p><p className="text-sm text-muted-foreground">OpenAI-compatible model routing</p></div></div></div></div>
+  return <div className="max-w-2xl space-y-6"><PageHeader title={t("About")} description={t("gRouter is a unified AI model gateway.")} /><div className="rounded-xl border bg-card p-5"><div className="flex items-center gap-3"><img src="/logo.svg" alt="gRouter" className="size-9" /><div><p className="font-semibold">gRouter</p><p className="text-sm text-muted-foreground">OpenAI-compatible model routing</p></div></div></div></div>
 }

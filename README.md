@@ -4,10 +4,9 @@ gRouter is a self-hosted AI gateway and control plane. It provides one OpenAI-co
 
 ## Features
 
-- Unified chat, image, video, audio and music generation endpoints, routed web search/page fetch, and stateful cloud browser tools
+- Unified chat, image, video, audio and music generation endpoints
 - Model providers for OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, and custom APIs
-- Direct services for MCP servers, Tavily, Exa, SearXNG, Browserbase, E2B, Cloudflare Sandbox, and BoxLite
-- Weighted and priority-based routing with failover for both models and services
+- Weighted and priority-based routing with failover for models
 - Multi-tenant username/password authentication
 - Per-user API keys, logs, wallet balances, and transaction history
 - User groups with public-model allow-lists and selling-price multipliers
@@ -15,6 +14,13 @@ gRouter is a self-hosted AI gateway and control plane. It provides one OpenAI-co
 - Redemption codes and administrator wallet credits
 - Request cost, token, latency, and throughput observability
 - React control panel embedded in a single Go binary
+
+The administrator console has separate **Providers** (`/providers`), **Models**
+(`/models`), and **Model Routes** (`/routes`) pages. gRouter handles model
+inference and generation; external tools and user-account connectors are
+managed outside this application. Upgrading does not delete former service,
+runtime, or connector database tables, but their APIs and background workers
+are no longer available.
 
 ## Architecture
 
@@ -138,8 +144,8 @@ GET /api/v1/capabilities
 GET /api/v1/models
 ```
 
-The model list is the unified service catalog. Objects use `model_type` to
-distinguish inference, web tools, sandboxes, and browsers, and include stable
+The model list is the generation catalog. Objects use `model_type` to
+distinguish chat, image, video, audio, and music, and include stable
 `capabilities` fields. IDs remain dynamic and should be discovered instead of
 copied into prompts or tool schemas.
 
@@ -153,72 +159,10 @@ URL:           https://cloud.example.com/mcp
 Authorization: Bearer YOUR_API_KEY
 ```
 
-The tool set covers model discovery, chat, media, web search/fetch, stateful
-cloud sandboxes, and stateful cloud browser automation.
-The web tools default to the public routes `web-search` and `web-fetch`, so
-agents normally only pass a query or URL list. Tool definitions are supplied by MCP
-`tools/list`; they do not need to be repeated in the Agent system prompt.
-
-To configure web tools in the dashboard:
-
-1. Open **Services** and add one or more Tavily, Exa, or SearXNG services.
-   SearXNG requires its self-hosted address and may omit the API key.
-2. Open **Service Routes** and create `web-search` and `web-fetch` routes.
-   Attach the corresponding services. Tavily and Exa support both operations;
-   SearXNG supports search only.
-3. Members at the same priority are selected by weight; lower priorities are
-   failover tiers.
-
-To configure cloud browser tools:
-
-1. Open **Services** and add a Browserbase service with its API key. The
-   default address is `https://api.browserbase.com`.
-2. Open **Service Routes**, create `browser-default`, and attach one or more
-   browser services. Priority failover and weighted balancing happen when a
-   session is created. A session then stays pinned to the selected service.
-
-To configure cloud sandbox tools:
-
-1. Open **Services** and add one or more E2B, Cloudflare Sandbox, or BoxLite
-   services.
-   Cloudflare requires the URL of a deployed official Sandbox Bridge. BoxLite
-   requires a remotely deployed REST server; gRouter never embeds BoxLite or
-   starts a local microVM.
-2. Open **Service Routes**, create `sandbox-default`, and attach the sandbox
-   services. Priority is the failover tier, and weight balances services within
-   one tier. Provider-specific template or image values can be passed in the
-   sandbox create request's `params`.
-
-Agents then use a portable cloud lifecycle:
-
-```text
-grouter_sandbox_create       -> session_id, workspace
-grouter_sandbox_exec         -> stdout/stderr or background process_id
-grouter_sandbox_read_file    -> UTF-8 or base64 content
-grouter_sandbox_write_file   -> writes workspace files
-grouter_sandbox_list_files   -> directory entries
-grouter_sandbox_process      -> status/kill/logs
-grouter_sandbox_expose_port  -> provider tunnel URL
-grouter_sandbox_close        -> releases and finalizes duration billing
-```
-
-Agents use the following MCP lifecycle. All browser execution happens in the
-cloud; gRouter only connects to the provider's remote CDP endpoint and never
-starts a local Chrome process.
-
-```text
-grouter_browser_create       -> session_id
-grouter_browser_navigate     -> page_version
-grouter_browser_observe      -> text, element refs, page_version
-grouter_browser_act          -> click/type/press/select/scroll/wait
-grouter_browser_screenshot   -> native MCP image content
-grouter_browser_close        -> releases the paid cloud session
-```
-
-Element refs are intentionally short-lived. Pass the `page_version` returned
-by the latest observation when clicking, typing into, or selecting an element.
-Always close a session when work is complete; abandoned sessions remain active
-until their configured timeout (10 minutes by default).
+The tool set covers model discovery, chat, and media generation. Tool definitions
+are supplied by MCP `tools/list`; they do not need to be repeated in the Agent
+system prompt. Generation tools return tasks that can be polled with
+`grouter_get_generation`.
 
 ### CLI and stdio MCP
 
@@ -264,8 +208,6 @@ Available model endpoints:
 | --- | --- | --- |
 | `GET` | `/api/v1/models` | List available public models. |
 | `GET` | `/api/v1/capabilities` | Discover stable REST, MCP, CLI, and skill capabilities. |
-| `GET` | `/api/v1/services` | List enabled services and service routes without exposing addresses or credentials. |
-| `POST` | `/api/v1/services/{name}/tools/call` | Call a tool through a direct or routed MCP service. |
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
 | `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
 | `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
@@ -278,23 +220,6 @@ Available model endpoints:
 | `GET` | `/api/v1/audios/generations/{id}` | Poll an audio job. On completion the files are listed under `data[].url`. `GET` on the collection lists recent jobs, `DELETE` forgets one, and `/content` streams the bytes. |
 | `POST` | `/api/v1/music/generations` | Music generation, served by Suno on Kie, minimax-music on fal, Replicate music models, and MiniMax's and ElevenLabs' own endpoints. Adds `"lyrics"` and `"instrumental"` for models that separate the words from the style prompt. |
 | `GET` | `/api/v1/music/generations/{id}` | Poll a music job. Same collection, `DELETE` and `/content` routes as audio. |
-| `POST` | `/api/v1/web/search` | Routed web search. `model` defaults to `web-search`; accepts `query`, `max_results`, `mode`, domain/date filters, and `params`. |
-| `POST` | `/api/v1/web/fetch` | Routed page extraction. `model` defaults to `web-fetch`; accepts `urls`, `format`, `mode`, `max_characters`, and `params`. |
-| `POST` | `/api/v1/sandbox/sessions` | Create a routed cloud sandbox. `model` defaults to `sandbox-default`; accepts timeout and service params. |
-| `GET` | `/api/v1/sandbox/sessions/{id}` | Read the caller-owned sandbox status. |
-| `POST` | `/api/v1/sandbox/sessions/{id}/exec` | Execute a command in the pinned cloud sandbox, optionally in the background. |
-| `GET`, `PUT` | `/api/v1/sandbox/sessions/{id}/files` | Read or write a UTF-8/base64 file. |
-| `POST` | `/api/v1/sandbox/sessions/{id}/files/list` | List one cloud sandbox directory. |
-| `POST` | `/api/v1/sandbox/sessions/{id}/processes` | Check, stop, or read logs from a background process. |
-| `POST` | `/api/v1/sandbox/sessions/{id}/ports` | Create a service-managed public tunnel to a sandbox port. |
-| `DELETE` | `/api/v1/sandbox/sessions/{id}` | Release the sandbox session. |
-| `POST` | `/api/v1/browser/sessions` | Create a routed cloud browser session. `model` defaults to `browser-default`; accepts timeout, viewport, region, proxies, and service params. |
-| `GET` | `/api/v1/browser/sessions/{id}` | Read the caller-owned cloud browser session status and current page metadata. |
-| `POST` | `/api/v1/browser/sessions/{id}/navigate` | Navigate to a public HTTP(S) URL. |
-| `POST` | `/api/v1/browser/sessions/{id}/observe` | Return visible text and interactive elements with short-lived refs. |
-| `POST` | `/api/v1/browser/sessions/{id}/actions` | Perform a controlled click, type, press, select, scroll, or wait action. |
-| `POST` | `/api/v1/browser/sessions/{id}/screenshots` | Capture a PNG or JPEG. MCP converts the base64 REST payload into native image content. |
-| `DELETE` | `/api/v1/browser/sessions/{id}` | Release the upstream cloud browser and close the session. |
 | `POST` | `/api/anthropic/v1/messages` | Anthropic-native Messages endpoint. Also served at `/api/v1/v1/messages` and `/api/v1/messages`, so Anthropic SDKs pointed at the OpenAI base URL (`…/api/v1`) work unchanged. |
 
 ElevenLabs answers with audio bytes rather than a hosted URL, so
@@ -397,3 +322,11 @@ npm --prefix web run build
 ## License
 
 gRouter is available under the [Apache License 2.0](LICENSE).
+
+### Server-to-server administration
+
+Use a separate `admin.token` / `GROUTER_ADMIN_TOKEN` to create users, manage their
+API keys and credit wallets through `/api/admin`. Wallet credits require an
+`Idempotency-Key` to prevent duplicate credits on retries. See
+[Admin API](docs/admin-api.md) for configuration, request examples and tests, and
+[Upgrading](UPGRADING.md) for the additive ledger migration.
