@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback } from "react"
 import { ExternalLink, Info } from "lucide-react"
-import { type CallLog, listCallLogs } from "@/lib/api"
+import { type CallLog, type LogFacets, getLogFacets, listCallLogs } from "@/lib/api"
+import { Button } from "@/components/ui/button"
+import { SearchableSelect } from "@/components/searchable-select"
+import { FilterTabs } from "@/components/filter-tabs"
 import { PAGE_SIZE } from "@/lib/pagination"
 import {
   Table,
@@ -119,6 +122,15 @@ function DetailTip({ title, rows }: { title: string; rows: TipRow[] }) {
   )
 }
 
+type TimeRange = "1h" | "24h" | "7d" | "30d" | "all"
+const TIME_RANGES: { value: TimeRange; label: string; hours?: number }[] = [
+  { value: "1h", label: "1 hour", hours: 1 },
+  { value: "24h", label: "24 hours", hours: 24 },
+  { value: "7d", label: "7 days", hours: 24 * 7 },
+  { value: "30d", label: "30 days", hours: 24 * 30 },
+  { value: "all", label: "All time" },
+]
+
 export default function LogsPage() {
   const { t } = useI18n()
   const { toast } = useToast()
@@ -126,12 +138,28 @@ export default function LogsPage() {
   const [total, setTotal] = useState(0)
   const [offset, setOffset] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [facets, setFacets] = useState<LogFacets>({ models: [], api_keys: [], apps: [] })
+  const [modelFilter, setModelFilter] = useState("")
+  const [keyFilter, setKeyFilter] = useState("")
+  const [appFilter, setAppFilter] = useState("")
+  const [range, setRange] = useState<TimeRange>("all")
+
+  useEffect(() => {
+    getLogFacets().then(setFacets).catch(() => { /* filters just stay empty */ })
+  }, [])
 
   const loadLogs = useCallback(
     async (currentOffset: number) => {
       setLoading(true)
       try {
-        const res = await listCallLogs(PAGE_SIZE, currentOffset)
+        const hours = TIME_RANGES.find((item) => item.value === range)?.hours
+        const res = await listCallLogs(PAGE_SIZE, currentOffset, {
+          model: modelFilter,
+          api_key_id: keyFilter ? Number(keyFilter) : undefined,
+          app: appFilter,
+          // Computed at load time, so refreshing keeps the window current
+          since: hours ? new Date(Date.now() - hours * 3_600_000).toISOString() : undefined,
+        })
         setLogs(res.data || [])
         setTotal(res.total || 0)
       } catch (err) {
@@ -144,12 +172,16 @@ export default function LogsPage() {
         setLoading(false)
       }
     },
-    [toast, t]
+    [toast, t, modelFilter, keyFilter, appFilter, range]
   )
 
   useEffect(() => {
     loadLogs(offset)
   }, [offset, loadLogs])
+
+  // Any filter change starts again from the first page
+  const filterBy = (apply: () => void) => { apply(); setOffset(0) }
+  const filtered = Boolean(modelFilter || keyFilter || appFilter || range !== "all")
 
   return (
     <div className="space-y-6">
@@ -161,6 +193,19 @@ export default function LogsPage() {
           </p>
         </div>
         <RefreshButton loading={loading} onRefresh={() => loadLogs(offset)} />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-56"><SearchableSelect value={modelFilter} onValueChange={(value) => filterBy(() => setModelFilter(value))} searchPlaceholder={t("Search models…")} emptyLabel={t("No models found")}
+            options={[{ value: "", label: t("All models") }, ...facets.models.map((name) => ({ value: name, label: name }))]} /></div>
+          <div className="w-48"><SearchableSelect value={keyFilter} onValueChange={(value) => filterBy(() => setKeyFilter(value))} searchPlaceholder={t("Search API keys…")} emptyLabel={t("No API keys found")}
+            options={[{ value: "", label: t("All API keys") }, ...facets.api_keys.map((key) => ({ value: String(key.id), label: key.name || `#${key.id}` }))]} /></div>
+          <div className="w-48"><SearchableSelect value={appFilter} onValueChange={(value) => filterBy(() => setAppFilter(value))} searchPlaceholder={t("Search apps…")} emptyLabel={t("No apps found")}
+            options={[{ value: "", label: t("All apps") }, ...facets.apps.map((name) => ({ value: name, label: name === "Unknown" ? t("Unknown") : name }))]} /></div>
+          {filtered && <Button variant="ghost" size="sm" onClick={() => filterBy(() => { setModelFilter(""); setKeyFilter(""); setAppFilter(""); setRange("all") })}>{t("Clear filters")}</Button>}
+        </div>
+        <FilterTabs value={range} onChange={(value) => filterBy(() => setRange(value))} label="Time range" options={TIME_RANGES.map((item) => ({ value: item.value, label: item.label }))} />
       </div>
 
       <div className="data-panel">

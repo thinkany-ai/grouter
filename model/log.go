@@ -139,13 +139,42 @@ func GetUserCallLog(userID, id int) (*CallLog, error) {
 	return &l, err
 }
 
-func ListCallLogs(userID int, isAdmin bool, limit, offset int) ([]CallLog, int64, error) {
+// CallLogFilter narrows a log listing; zero fields do not filter.
+type CallLogFilter struct {
+	Model    string
+	ApiKeyID int
+	AppName  string
+	Since    *time.Time
+	Until    *time.Time
+}
+
+func (f CallLogFilter) apply(query *gorm.DB) *gorm.DB {
+	if f.Model != "" {
+		query = query.Where("call_logs.model = ?", f.Model)
+	}
+	if f.ApiKeyID > 0 {
+		query = query.Where("call_logs.api_key_id = ?", f.ApiKeyID)
+	}
+	if f.AppName != "" {
+		query = query.Where("call_logs.app_name = ?", f.AppName)
+	}
+	if f.Since != nil {
+		query = query.Where("call_logs.created_at >= ?", *f.Since)
+	}
+	if f.Until != nil {
+		query = query.Where("call_logs.created_at < ?", *f.Until)
+	}
+	return query
+}
+
+func ListCallLogs(userID int, isAdmin bool, filter CallLogFilter, limit, offset int) ([]CallLog, int64, error) {
 	var logs []CallLog
 	var total int64
 	query := DB.Model(&CallLog{})
 	if !isAdmin {
 		query = query.Joins("JOIN apikeys ON apikeys.id = call_logs.api_key_id").Where("apikeys.user_id = ?", userID)
 	}
+	query = filter.apply(query)
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
@@ -208,4 +237,35 @@ func GetUserUsage(userID int, since time.Time) ([]ModelUsage, error) {
 		Order("charged_micro_usd DESC").
 		Scan(&usage).Error
 	return usage, err
+}
+
+// LogKeyOption is an API key that appears in a user's logs.
+type LogKeyOption struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// CallLogFacets lists the models, API keys and apps found in a user's call
+// logs, to offer as log filters. Deleted keys are kept with an empty name.
+type CallLogFacets struct {
+	Models  []string       `json:"models"`
+	ApiKeys []LogKeyOption `json:"api_keys"`
+	Apps    []string       `json:"apps"`
+}
+
+func GetCallLogFacets(userID int) (*CallLogFacets, error) {
+	facets := &CallLogFacets{Models: []string{}, ApiKeys: []LogKeyOption{}, Apps: []string{}}
+	scoped := func() *gorm.DB {
+		return DB.Model(&CallLog{}).Joins("JOIN apikeys ON apikeys.id = call_logs.api_key_id").Where("apikeys.user_id = ?", userID)
+	}
+	if err := scoped().Where("call_logs.model <> ''").Distinct("call_logs.model").Order("call_logs.model").Pluck("call_logs.model", &facets.Models).Error; err != nil {
+		return nil, err
+	}
+	if err := scoped().Where("call_logs.app_name <> ''").Distinct("call_logs.app_name").Order("call_logs.app_name").Pluck("call_logs.app_name", &facets.Apps).Error; err != nil {
+		return nil, err
+	}
+	if err := scoped().Select("DISTINCT apikeys.id AS id, apikeys.name AS name").Order("apikeys.name").Scan(&facets.ApiKeys).Error; err != nil {
+		return nil, err
+	}
+	return facets, nil
 }

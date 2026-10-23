@@ -14,6 +14,11 @@ export interface Provider {
   last_test_ok: boolean
   last_test_latency_ms: number
   last_test_error: string
+  balance_value: number | null // upstream account balance, in balance_unit
+  balance_unit: string // "USD", "CNY", "credits" or "characters"
+  balance_checked_at: string | null
+  balance_error: string // why the last fetch failed or is unsupported
+  low_balance_threshold: number | null
   status: number // 1=enabled, 0=disabled
   priority: number
   weight: number
@@ -68,6 +73,7 @@ export interface UpdateProviderRequest {
   openrouter_ignore?: string[]
   openrouter_allow_fallbacks?: boolean
   test_result?: ProviderTestOutcome // in-dialog test of this exact config, recorded as the last connectivity check
+  low_balance_threshold?: number | null // null clears it
 }
 
 export interface ApiKey {
@@ -531,6 +537,17 @@ export interface TestSavedProviderResponse {
 
 // testSavedProvider runs the stored provider against its saved test model and
 // records the outcome on the provider.
+export async function refreshProviderBalance(id: number): Promise<Provider> {
+  const res = await apiFetch<{ data: Provider }>(`/api/providers/${id}/balance`, { method: "POST" })
+  return res.data
+}
+
+// refreshProviderBalances fetches every enabled provider's balance now
+export async function refreshProviderBalances(): Promise<Provider[]> {
+  const res = await apiFetch<{ data: Provider[] }>("/api/providers/balances", { method: "POST" })
+  return res.data ?? []
+}
+
 export async function testSavedProvider(id: number, fallback?: { test_model?: string; test_model_type?: string }): Promise<TestSavedProviderResponse> {
   return apiFetch<TestSavedProviderResponse>(`/api/providers/${id}/test`, {
     method: "POST",
@@ -780,13 +797,38 @@ export async function getCallLog(id: number): Promise<CallLog> {
   return res.data
 }
 
+// LogFilter narrows the log list; empty fields do not filter. since/until
+// are ISO timestamps (since inclusive, until exclusive).
+export interface LogFilter {
+  model?: string
+  api_key_id?: number
+  app?: string
+  since?: string
+  until?: string
+}
+
 export async function listCallLogs(
   limit: number,
-  offset: number
+  offset: number,
+  filter: LogFilter = {}
 ): Promise<ListLogsResponse> {
-  return apiFetch<ListLogsResponse>(
-    `/api/logs?limit=${limit}&offset=${offset}`
-  )
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  for (const [key, value] of Object.entries(filter)) {
+    if (value !== undefined && value !== "") params.set(key, String(value))
+  }
+  return apiFetch<ListLogsResponse>(`/api/logs?${params}`)
+}
+
+// LogFacets lists what appears in the user's logs, for the log filters
+export interface LogFacets {
+  models: string[]
+  api_keys: { id: number; name: string }[]
+  apps: string[]
+}
+
+export async function getLogFacets(): Promise<LogFacets> {
+  const res = await apiFetch<{ data: LogFacets }>("/api/logs/facets")
+  return res.data
 }
 
 // Settings

@@ -15,6 +15,7 @@ func main() {
 	}
 
 	model.InitDB()
+	api.StartBalanceRefresher()
 
 	r := api.SetupRouter()
 	serveIntegrationSkills(r)

@@ -18,7 +18,9 @@ func (p *OpenAIProvider) Send(provider *model.Provider, req *ChatRequest) (*Chat
 	applyOpenRouterRouting(provider, req)
 	body, err := json.Marshal(req)
 	if err == nil {
-		body = mergeExtraParams(body, req.ExtraParams)
+		body = withOpenRouterUsage(provider, mergeExtraParams(body, req.ExtraParams))
+		// Say so explicitly: some gateways stream unless told otherwise
+		body = mergeExtraParams(body, map[string]any{"stream": false})
 	}
 	if err != nil {
 		return nil, err
@@ -43,9 +45,20 @@ func (p *OpenAIProvider) Send(provider *model.Provider, req *ChatRequest) (*Chat
 		return nil, fmt.Errorf("upstream error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
-	var chatResp ChatResponse
-	if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil {
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return nil, err
+	}
+	if looksLikeSSE(respBody) {
+		// The upstream streamed anyway; fold the chunks into one response
+		return chatResponseFromSSE(respBody)
+	}
+	var chatResp ChatResponse
+	if err := json.Unmarshal(respBody, &chatResp); err != nil {
+		return nil, fmt.Errorf("upstream returned a non-JSON response: %s", truncateMessage(string(respBody)))
+	}
+	if chatResp.Usage != nil && provider.Type == model.ProviderTypeOpenRouter {
+		chatResp.Usage.UpstreamCostUSD = openRouterResponseCost(respBody)
 	}
 	return &chatResp, nil
 }
@@ -56,7 +69,7 @@ func (p *OpenAIProvider) Stream(provider *model.Provider, req *ChatRequest, writ
 	applyOpenRouterRouting(provider, req)
 	body, err := json.Marshal(req)
 	if err == nil {
-		body = mergeExtraParams(body, req.ExtraParams)
+		body = withOpenRouterUsage(provider, mergeExtraParams(body, req.ExtraParams))
 	}
 	if err != nil {
 		return nil, err
@@ -82,21 +95,34 @@ func (p *OpenAIProvider) Stream(provider *model.Provider, req *ChatRequest, writ
 	}
 
 	var usage *Usage
+	var upstreamCost *float64
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "data: ") {
+			if provider.Type == model.ProviderTypeOpenRouter {
+				var cost *float64
+				if line, cost = stripOpenRouterStreamCost(line); cost != nil {
+					upstreamCost = cost
+				}
+			}
 			fmt.Fprintf(writer, "%s\n\n", line)
 			flusher()
 			if line == "data: [DONE]" {
-				return usage, nil
+				break
 			}
 			if u := extractStreamUsage(line); u != nil {
 				usage = u
 			}
 		}
 	}
-	return usage, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return usage, err
+	}
+	if usage != nil {
+		usage.UpstreamCostUSD = upstreamCost
+	}
+	return usage, nil
 }
 
 // GenerateAudio calls the provider's OpenAI-compatible speech endpoint. The

@@ -55,10 +55,19 @@ type Provider struct {
 	TestModel     string         `json:"test_model" gorm:"size:255"`             // model id used by the console connectivity test
 	TestModelType string         `json:"test_model_type" gorm:"size:32"`         // model type of TestModel; empty = guess from the provider
 	// Outcome of the most recent one-click connectivity test from the console
-	LastTestAt               *time.Time     `json:"last_test_at"`
-	LastTestOK               bool           `json:"last_test_ok" gorm:"not null;default:false"`
-	LastTestLatencyMs        int64          `json:"last_test_latency_ms" gorm:"not null;default:0"`
-	LastTestError            string         `json:"last_test_error" gorm:"size:1024"`
+	LastTestAt        *time.Time `json:"last_test_at"`
+	LastTestOK        bool       `json:"last_test_ok" gorm:"not null;default:false"`
+	LastTestLatencyMs int64      `json:"last_test_latency_ms" gorm:"not null;default:0"`
+	LastTestError     string     `json:"last_test_error" gorm:"size:1024"`
+	// Upstream account balance, as last fetched from the provider. The unit is
+	// USD, CNY, credits or characters depending on what the provider reports.
+	BalanceValue     *float64   `json:"balance_value"`
+	BalanceUnit      string     `json:"balance_unit" gorm:"size:16"`
+	BalanceCheckedAt *time.Time `json:"balance_checked_at"`
+	BalanceError     string     `json:"balance_error" gorm:"size:512"` // why the last fetch failed or is unsupported
+	// LowBalanceThreshold flags the provider when its balance drops below it
+	// (same unit as the balance); nil disables the warning.
+	LowBalanceThreshold      *float64       `json:"low_balance_threshold"`
 	Status                   int            `json:"status" gorm:"default:1"`   // 1=enabled, 0=disabled
 	Priority                 int            `json:"priority" gorm:"default:0"` // higher = preferred
 	Weight                   int            `json:"weight" gorm:"default:1"`   // load balancing weight
@@ -158,6 +167,22 @@ func UpdateProvider(p *Provider) error {
 
 // RecordProviderTest stores a connectivity test outcome without touching the
 // rest of the row, so it cannot race with a concurrent configuration edit.
+// RecordProviderBalance stores a balance fetch outcome without touching the
+// rest of the row. On failure the previous value is kept, so a transient
+// error does not blank out the last known balance.
+func RecordProviderBalance(p *Provider, at time.Time, value *float64, unit, errMsg string) error {
+	if len(errMsg) > 512 {
+		errMsg = errMsg[:512]
+	}
+	updates := map[string]any{"balance_checked_at": at, "balance_error": errMsg}
+	p.BalanceCheckedAt, p.BalanceError = &at, errMsg
+	if value != nil {
+		updates["balance_value"], updates["balance_unit"] = *value, unit
+		p.BalanceValue, p.BalanceUnit = value, unit
+	}
+	return DB.Model(&Provider{}).Where("id = ?", p.ID).Updates(updates).Error
+}
+
 func RecordProviderTest(p *Provider, at time.Time, ok bool, latencyMs int64, errMsg string) error {
 	if len(errMsg) > 1024 {
 		errMsg = errMsg[:1024]
@@ -245,6 +270,11 @@ type SafeProvider struct {
 	LastTestOK               bool           `json:"last_test_ok"`
 	LastTestLatencyMs        int64          `json:"last_test_latency_ms"`
 	LastTestError            string         `json:"last_test_error"`
+	BalanceValue             *float64       `json:"balance_value"`
+	BalanceUnit              string         `json:"balance_unit"`
+	BalanceCheckedAt         *time.Time     `json:"balance_checked_at"`
+	BalanceError             string         `json:"balance_error"`
+	LowBalanceThreshold      *float64       `json:"low_balance_threshold"`
 	Status                   int            `json:"status"`
 	Priority                 int            `json:"priority"`
 	Weight                   int            `json:"weight"`
@@ -272,6 +302,11 @@ func (p *Provider) Safe() SafeProvider {
 		LastTestOK:               p.LastTestOK,
 		LastTestLatencyMs:        p.LastTestLatencyMs,
 		LastTestError:            p.LastTestError,
+		BalanceValue:             p.BalanceValue,
+		BalanceUnit:              p.BalanceUnit,
+		BalanceCheckedAt:         p.BalanceCheckedAt,
+		BalanceError:             p.BalanceError,
+		LowBalanceThreshold:      p.LowBalanceThreshold,
 		Status:                   p.Status,
 		Priority:                 p.Priority,
 		Weight:                   p.Weight,

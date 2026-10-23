@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -130,14 +131,16 @@ func CreateProvider(c *gin.Context) {
 }
 
 type UpdateProviderRequest struct {
-	Name                     *string              `json:"name"`
-	DisplayName              *string              `json:"display_name"`
-	Type                     *int                 `json:"type"`
-	APIType                  *string              `json:"api_type"`
-	Key                      *string              `json:"key"`
-	BaseURL                  *string              `json:"base_url"`
-	Models                   []string             `json:"models"`
-	TestModel                *string              `json:"test_model"`
+	Name        *string  `json:"name"`
+	DisplayName *string  `json:"display_name"`
+	Type        *int     `json:"type"`
+	APIType     *string  `json:"api_type"`
+	Key         *string  `json:"key"`
+	BaseURL     *string  `json:"base_url"`
+	Models      []string `json:"models"`
+	TestModel   *string  `json:"test_model"`
+	// LowBalanceThreshold is left alone when omitted and cleared by null
+	LowBalanceThreshold      json.RawMessage      `json:"low_balance_threshold"`
 	TestModelType            *string              `json:"test_model_type"`
 	Status                   *int                 `json:"status"`
 	Priority                 *int                 `json:"priority"`
@@ -199,6 +202,14 @@ func UpdateProvider(c *gin.Context) {
 	}
 	if req.TestModel != nil {
 		p.TestModel = strings.TrimSpace(*req.TestModel)
+	}
+	if len(req.LowBalanceThreshold) > 0 {
+		var threshold *float64
+		if err := json.Unmarshal(req.LowBalanceThreshold, &threshold); err != nil || (threshold != nil && *threshold < 0) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "low_balance_threshold must be a non-negative number or null"})
+			return
+		}
+		p.LowBalanceThreshold = threshold
 	}
 	if req.TestModelType != nil {
 		p.TestModelType = *req.TestModelType

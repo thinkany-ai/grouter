@@ -120,6 +120,10 @@ type Usage struct {
 	// prompt_cache_hit_tokens at the top level.
 	PromptTokensDetails  *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
 	PromptCacheHitTokens int                  `json:"prompt_cache_hit_tokens,omitempty"`
+
+	// UpstreamCostUSD is the provider-reported cost of this request
+	// (OpenRouter's usage.cost). Never serialized: callers see selling prices.
+	UpstreamCostUSD *float64 `json:"-"`
 }
 
 type PromptTokensDetails struct {

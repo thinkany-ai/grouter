@@ -11,6 +11,8 @@ import {
   deleteProvider,
   testProvider,
   testSavedProvider,
+  refreshProviderBalance,
+  refreshProviderBalances,
 } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -35,7 +37,8 @@ import { Switch } from "@/components/ui/switch"
 import { DataPagination } from "@/components/data-list-controls"
 import { ModelManagementHeader } from "@/components/model-management-header"
 import { ConnectivityStatus, SelectionCheckbox } from "@/components/connectivity"
-import { formatLatency } from "@/lib/connectivity"
+import { formatLatency, toggleInSet } from "@/lib/connectivity"
+import { HoverTip } from "@/components/hover-tip"
 import { PAGE_SIZE } from "@/lib/pagination"
 import {
   Select,
@@ -61,6 +64,8 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  RefreshCw,
+  Wallet,
 } from "lucide-react"
 
 interface ProviderPreset {
@@ -305,6 +310,7 @@ interface ChannelFormState {
   base_url: string
   test_model: string
   test_model_type: string
+  low_balance_threshold: string // blank = no warning
 }
 
 const emptyForm: ChannelFormState = {
@@ -316,6 +322,45 @@ const emptyForm: ChannelFormState = {
   base_url: "",
   test_model: "",
   test_model_type: "chat",
+  low_balance_threshold: "",
+}
+
+const balanceUnitLabel = (unit: string) => unit === "credits" ? "credits" : unit === "characters" ? "characters" : unit || "USD"
+
+// formatBalance renders a balance in its reported unit: currency amounts
+// with their symbol, credits and characters as plain counts.
+const formatBalance = (value: number, unit: string) => {
+  if (unit === "USD") return `$${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+  if (unit === "CNY") return `¥${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+  return value.toLocaleString(undefined, { maximumFractionDigits: 0 })
+}
+
+// BalanceCell shows a provider's last fetched account balance, red when it
+// is below the provider's warning threshold; when there is none, why not.
+function BalanceCell({ channel, refreshing, onRefresh }: { channel: Provider; refreshing: boolean; onRefresh: () => void }) {
+  const { t } = useI18n()
+  const low = channel.balance_value != null && channel.low_balance_threshold != null && channel.balance_value < channel.low_balance_threshold
+  const checked = channel.balance_checked_at ? `${t("Checked")}: ${new Date(channel.balance_checked_at).toLocaleString()}` : ""
+  const refresh = <button type="button" onClick={onRefresh} disabled={refreshing} className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 disabled:opacity-100" title={t("Refresh balance")} aria-label={t("Refresh balance")}>
+    <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+  </button>
+  if (channel.balance_value == null) {
+    return <span className="group inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      {channel.balance_error
+        ? <HoverTip width={300} trigger={<span className="cursor-help underline decoration-dotted underline-offset-2">{t("Unavailable")}</span>}><div className="text-[13px]">{channel.balance_error}</div>{checked && <div className="mt-1 text-[11px] text-muted-foreground">{checked}</div>}</HoverTip>
+        : t("Not checked")}
+      {refresh}
+    </span>
+  }
+  const unit = channel.balance_unit === "credits" || channel.balance_unit === "characters" ? ` ${t(channel.balance_unit)}` : ""
+  const stale = channel.balance_error ? `\n${t("Last refresh failed")}: ${channel.balance_error}` : ""
+  return <span className="group inline-flex items-center gap-1.5">
+    <span className={`text-sm tabular-nums ${low ? "font-semibold text-destructive" : ""}`} title={`${checked}${low ? `\n${t("Below the warning threshold of {value}", { value: formatBalance(channel.low_balance_threshold ?? 0, channel.balance_unit) })}` : ""}${stale}`}>
+      {formatBalance(channel.balance_value, channel.balance_unit)}{unit && <span className="text-xs font-normal text-muted-foreground">{unit}</span>}
+    </span>
+    {low && <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium text-destructive">{t("Low")}</span>}
+    {refresh}
+  </span>
 }
 
 type SortKey = "name" | "status" | "connectivity"
@@ -336,6 +381,8 @@ export default function ProvidersPage() {
   const [channels, setChannels] = useState<Provider[]>([])
   const [togglingIds, setTogglingIds] = useState<Set<number>>(new Set())
   const [testingIds, setTestingIds] = useState<Set<number>>(new Set())
+  const [balanceIds, setBalanceIds] = useState<Set<number>>(new Set()) // providers whose balance is refreshing
+  const [refreshingBalances, setRefreshingBalances] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
   const [batchTesting, setBatchTesting] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -438,6 +485,7 @@ export default function ProvidersPage() {
       base_url: channel.base_url,
       test_model: channel.test_model || channel.models?.[0] || PROVIDER_PRESETS[channel.type]?.test_model || "",
       test_model_type: channel.test_model_type || (PROVIDER_PRESETS[channel.type]?.test_model_type ?? (channel.api_type === "other" || channel.api_type === "openai-image" ? "image" : "chat")),
+      low_balance_threshold: channel.low_balance_threshold == null ? "" : String(channel.low_balance_threshold),
     })
     setTestResults(null)
     setTestError(null)
@@ -474,6 +522,7 @@ export default function ProvidersPage() {
           test_model: form.test_model.trim(),
           test_model_type: form.test_model_type,
           test_result: savedTestResult(),
+          low_balance_threshold: form.low_balance_threshold.trim() === "" ? null : Math.max(0, Number(form.low_balance_threshold) || 0),
         }
         if (form.key) {
           req.key = form.key
@@ -624,6 +673,32 @@ export default function ProvidersPage() {
     }
   }
 
+  const handleRefreshBalance = async (channel: Provider) => {
+    setBalanceIds((ids) => toggleInSet(ids, channel.id, true))
+    try {
+      const updated = await refreshProviderBalance(channel.id)
+      setChannels((list) => list.map((c) => (c.id === channel.id ? { ...c, ...updated } : c)))
+    } catch (err) {
+      toast({ title: t("Failed to refresh balance"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
+    } finally {
+      setBalanceIds((ids) => toggleInSet(ids, channel.id, false))
+    }
+  }
+
+  const handleRefreshBalances = async () => {
+    setRefreshingBalances(true)
+    setBalanceIds(new Set(channels.filter((c) => c.status === 1).map((c) => c.id)))
+    try {
+      const updated = new Map((await refreshProviderBalances()).map((p) => [p.id, p]))
+      setChannels((list) => list.map((c) => ({ ...c, ...(updated.get(c.id) ?? {}) })))
+    } catch (err) {
+      toast({ title: t("Failed to refresh balance"), description: err instanceof Error ? err.message : t("Unknown error"), variant: "destructive" })
+    } finally {
+      setRefreshingBalances(false)
+      setBalanceIds(new Set())
+    }
+  }
+
   const handleTest = async () => {
     setTestResults(null)
     const testModel = form.test_model.trim()
@@ -695,10 +770,16 @@ export default function ProvidersPage() {
         onRefresh={fetchChannels}
         onCreate={openCreateDialog}
         actions={
+          <>
+          <Button variant="outline" onClick={handleRefreshBalances} disabled={refreshingBalances || loading || channels.length === 0}>
+            <Wallet className={`mr-2 h-4 w-4 ${refreshingBalances ? "animate-pulse" : ""}`} />
+            {t("Refresh balances")}
+          </Button>
           <Button variant="outline" onClick={handleBatchTest} disabled={batchTesting || loading || channels.length === 0}>
             {batchTesting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}
             {selectedIds.size > 0 ? t("Batch test ({count})", { count: selectedIds.size }) : t("Batch test")}
           </Button>
+          </>
         }
       />
 
@@ -736,19 +817,20 @@ export default function ProvidersPage() {
                   {t("Connectivity")} {sortIcon("connectivity")}
                 </button>
               </TableHead>
+              <TableHead>{t("Balance")}</TableHead>
               <TableHead>{t("Actions")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={6} className="h-28 text-center text-muted-foreground">
+                <TableCell colSpan={7} className="h-28 text-center text-muted-foreground">
                   {t("Loading providers…")}
                 </TableCell>
               </TableRow>
             ) : channels.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
+                <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
                   {t('No providers yet. Click "Add Provider" to create one.')}
                 </TableCell>
               </TableRow>
@@ -788,6 +870,9 @@ export default function ProvidersPage() {
                 </TableCell>
                 <TableCell>
                   <ConnectivityStatus result={channel} testing={testingIds.has(channel.id)} />
+                </TableCell>
+                <TableCell>
+                  <BalanceCell channel={channel} refreshing={balanceIds.has(channel.id)} onRefresh={() => handleRefreshBalance(channel)} />
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1">
@@ -932,6 +1017,24 @@ export default function ProvidersPage() {
                 }
               />
             </div>
+
+            {editingChannel && <div className="grid gap-2">
+              <Label htmlFor="low_balance_threshold">{t("Low balance warning")}</Label>
+              <Input
+                id="low_balance_threshold"
+                type="number"
+                min="0"
+                step="any"
+                value={form.low_balance_threshold}
+                onChange={(e) => setForm((f) => ({ ...f, low_balance_threshold: e.target.value }))}
+                placeholder={t("Off")}
+              />
+              <p className="text-xs text-muted-foreground">
+                {editingChannel.balance_value != null
+                  ? t("Flag this provider when its balance drops below this value ({unit}). Current balance: {balance}.", { unit: t(balanceUnitLabel(editingChannel.balance_unit)), balance: formatBalance(editingChannel.balance_value, editingChannel.balance_unit) })
+                  : t("Flag this provider when its balance drops below this value, in the unit its balance is reported in.")}
+              </p>
+            </div>}
 
             <div className="grid gap-2">
               <Label htmlFor="test_model">{t("Test model")}</Label>

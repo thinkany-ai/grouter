@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"math/rand"
 	"net/http"
 	"sort"
@@ -338,6 +339,11 @@ func logCall(p callLogParams) {
 	}
 	if p.pricing != nil {
 		p.pricing.apply(entry, usage, model.ModelTypeChat)
+	}
+	// A provider-reported cost (OpenRouter) is what was actually billed, so
+	// it replaces the estimate from configured prices
+	if p.usage != nil && p.usage.UpstreamCostUSD != nil {
+		entry.CostMicroUSD = int64(math.Round(*p.usage.UpstreamCostUSD * 1_000_000))
 	}
 	if p.route != nil {
 		if p.sellingPricing != nil {

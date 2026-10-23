@@ -296,6 +296,23 @@ func TestAdminManagementIntegration(t *testing.T) {
 	if logs.Total != 1 || len(logs.Data) != 1 || logs.Data[0].ID != entry.ID {
 		t.Fatalf("unexpected user logs: %s", w.Body.String())
 	}
+	for query, want := range map[string]int64{
+		"model=chat-model": 1, "model=other": 0,
+		fmt.Sprintf("api_key_id=%d", key.Data.ID): 1, "api_key_id=999999": 0,
+		"since=2000-01-01T00:00:00Z": 1, "until=2000-01-01T00:00:00Z": 0,
+	} {
+		w = call("GET", base+"/logs?"+query, "", "")
+		check(w, 200)
+		json.Unmarshal(w.Body.Bytes(), &logs)
+		if logs.Total != want {
+			t.Fatalf("logs?%s total = %d, want %d", query, logs.Total, want)
+		}
+	}
+	check(call("GET", base+"/logs?since=yesterday", "", ""), 400)
+	facets, err := model.GetCallLogFacets(id)
+	if err != nil || len(facets.Models) != 1 || facets.Models[0] != "chat-model" || len(facets.ApiKeys) != 1 || facets.ApiKeys[0].ID != key.Data.ID {
+		t.Fatalf("facets = %+v, %v", facets, err)
+	}
 	check(call("GET", fmt.Sprintf("%s/logs/%d", base, entry.ID), "", ""), 200)
 	check(call("GET", fmt.Sprintf("/api/admin/users/%d/logs/%d", otherUser.Data.ID, entry.ID), "", ""), 404)
 	w = call("GET", base+"/usage?days=7", "", "")

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/grouter/grouter/model"
@@ -22,7 +24,12 @@ func ListLogs(c *gin.Context) {
 	}
 
 	// Workspace views are always self-scoped, including for admins
-	logs, total, err := model.ListCallLogs(c.GetInt("user_id"), false, limit, offset)
+	filter, err := logFilterFromQuery(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	logs, total, err := model.ListCallLogs(c.GetInt("user_id"), false, filter, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -49,4 +56,38 @@ func getUserLog(c *gin.Context, param string) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": entry})
+}
+
+// logFilterFromQuery reads ?model=, ?api_key_id=, ?app= and the RFC 3339
+// time bounds ?since= (inclusive) and ?until= (exclusive).
+func logFilterFromQuery(c *gin.Context) (model.CallLogFilter, error) {
+	filter := model.CallLogFilter{Model: c.Query("model"), AppName: c.Query("app")}
+	if raw := c.Query("api_key_id"); raw != "" {
+		id, err := strconv.Atoi(raw)
+		if err != nil || id <= 0 {
+			return filter, fmt.Errorf("invalid api_key_id")
+		}
+		filter.ApiKeyID = id
+	}
+	for name, target := range map[string]**time.Time{"since": &filter.Since, "until": &filter.Until} {
+		if raw := c.Query(name); raw != "" {
+			at, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				return filter, fmt.Errorf("%s must be an RFC 3339 time", name)
+			}
+			*target = &at
+		}
+	}
+	return filter, nil
+}
+
+// ListLogFacets returns the models, API keys and apps in the caller's logs,
+// for the log filters.
+func ListLogFacets(c *gin.Context) {
+	facets, err := model.GetCallLogFacets(c.GetInt("user_id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": facets})
 }
