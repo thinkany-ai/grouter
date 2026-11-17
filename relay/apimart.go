@@ -11,21 +11,31 @@ import (
 	"github.com/grouter/grouter/model"
 )
 
-// APIMartProvider relays image generation to apimart.ai. Requests are
-// OpenAI-flavoured but asynchronous: POST /v1/images/generations returns a
-// task id which is polled via GET /v1/tasks/{id}. One endpoint serves both
-// text-to-image and image-to-image (via image_urls), so no edit model is
-// required; when one is configured it overrides the model for edits.
-type APIMartProvider struct{}
+// APIMartProvider relays image, video and music generation to apimart.ai.
+// Requests are OpenAI-flavoured but asynchronous: POST /v1/images/generations
+// returns a task id which is polled via GET /v1/tasks/{id} (music has its own
+// /v1/music/tasks/{id}). One endpoint serves both text-to-image and
+// image-to-image (via image_urls), so no edit model is required; when one is
+// configured it overrides the model for edits. Text models are served by
+// apimart's OpenAI- and Anthropic-compatible endpoints, so chat is delegated
+// to whichever adapter the provider's api_type selected.
+type APIMartProvider struct {
+	chat Provider
+}
 
-var errAPIMartChatUnsupported = errors.New("apimart provider only supports image generation")
+func (p *APIMartProvider) chatAdapter() Provider {
+	if p.chat == nil {
+		return &OpenAIProvider{}
+	}
+	return p.chat
+}
 
 func (p *APIMartProvider) Send(provider *model.Provider, req *ChatRequest) (*ChatResponse, error) {
-	return nil, errAPIMartChatUnsupported
+	return p.chatAdapter().Send(provider, req)
 }
 
 func (p *APIMartProvider) Stream(provider *model.Provider, req *ChatRequest, writer io.Writer, flusher func()) (*Usage, error) {
-	return nil, errAPIMartChatUnsupported
+	return p.chatAdapter().Stream(provider, req, writer, flusher)
 }
 
 type apimartTask struct {
@@ -41,6 +51,11 @@ type apimartTask struct {
 		// documented response, but a bare URL string appears in the wild too;
 		// collectMediaURLs reads either.
 		Videos json.RawMessage `json:"videos"`
+		// Music holds the Suno tracks, usually two per task.
+		Music []struct {
+			AudioURL string  `json:"audio_url"`
+			Duration float64 `json:"duration"`
+		} `json:"music"`
 	} `json:"result"`
 	Error *struct {
 		Message string `json:"message"`
@@ -80,7 +95,7 @@ func (p *APIMartProvider) GenerateImage(provider *model.Provider, req *ImageRequ
 	if err != nil {
 		return nil, err
 	}
-	task, err := p.awaitTask(provider, base, taskID)
+	task, err := p.awaitTask(provider, base, apimartTasksPath, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +118,7 @@ func (p *APIMartProvider) GenerateVideo(provider *model.Provider, req *VideoRequ
 	if err != nil {
 		return nil, err
 	}
-	task, err := p.awaitTask(provider, base, taskID)
+	task, err := p.awaitTask(provider, base, apimartTasksPath, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +167,95 @@ func (p *APIMartProvider) submitVideo(provider *model.Provider, req *VideoReques
 	return p.submit(provider, "/v1/videos/generations", payload)
 }
 
+// GenerateMusic runs apimart's Suno endpoint. Its music tasks are polled on
+// their own path, and each finished track reports its own duration.
+func (p *APIMartProvider) GenerateMusic(provider *model.Provider, req *MediaRequest) (*MediaResult, error) {
+	base, taskID, err := p.submitMusic(provider, req)
+	if err != nil {
+		return nil, err
+	}
+	task, err := p.awaitTask(provider, base, apimartMusicTasksPath, taskID)
+	if err != nil {
+		return nil, err
+	}
+
+	urls := make([]string, 0, len(task.Result.Music))
+	reported := 0.0
+	for _, track := range task.Result.Music {
+		if track.AudioURL == "" {
+			continue
+		}
+		urls = append(urls, track.AudioURL)
+		reported += track.Duration
+	}
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("task %s completed but returned no music", taskID)
+	}
+	if reported <= 0 {
+		return mediaURLsToResult(urls, req.BillingSeconds())
+	}
+	raw, err := mediaPayload(urls, reported)
+	if err != nil {
+		return nil, err
+	}
+	return &MediaResult{Raw: raw, Count: len(urls), Seconds: reported}, nil
+}
+
+// SubmitMusicTask verifies the key/model by submitting without polling.
+func (p *APIMartProvider) SubmitMusicTask(provider *model.Provider, req *MediaRequest) error {
+	_, _, err := p.submitMusic(provider, req)
+	return err
+}
+
+// submitMusic builds apimart's Suno request. apimart has a single prompt
+// field whose meaning depends on the mode: in inspiration mode (custom=false)
+// it is a description, in custom mode it is the lyrics and the description
+// moves to style. Lyrics from the caller therefore switch to custom mode, as
+// does custom=true in the params (custom instrumental with only a style).
+// title, negative_tags, vocal_gender, persona_id and the other Suno knobs
+// pass through from the model defaults or the caller's params.
+func (p *APIMartProvider) submitMusic(provider *model.Provider, req *MediaRequest) (base, taskID string, err error) {
+	if len(req.AudioList) > 0 {
+		return "", "", errors.New("apimart music generation does not take reference audio")
+	}
+	custom := req.Lyrics != ""
+	if value, ok := req.ExtraParams["custom"].(bool); ok && value {
+		custom = true
+	}
+
+	payload := map[string]any{
+		"model":  req.Model,
+		"custom": custom,
+	}
+	if custom {
+		if req.Lyrics != "" {
+			payload["prompt"] = req.Lyrics
+		}
+		if req.Prompt != "" {
+			payload["style"] = req.Prompt
+		}
+		// apimart only honours a target length in custom mode
+		if req.Seconds > 0 {
+			payload["duration"] = int(req.Seconds)
+		}
+	} else {
+		payload["prompt"] = req.Prompt
+	}
+	if req.Instrumental != nil {
+		payload["instrumental"] = *req.Instrumental
+	}
+	switch strings.ToLower(req.ResponseFormat) {
+	case "mp3", "m4a", "wav":
+		payload["audio_format"] = strings.ToLower(req.ResponseFormat)
+	}
+	applyParamDefaults(payload, req.ExtraParams)
+	// A Suno version is required unless a custom model stands in for it.
+	if payload["version"] == nil && payload["custom_model_id"] == nil {
+		payload["version"] = apimartDefaultMusicVersion
+	}
+	return p.submit(provider, "/v1/music/generations", payload)
+}
+
 // submit posts one generation request and reads the task id out of apimart's
 // envelope.
 func (p *APIMartProvider) submit(provider *model.Provider, path string, payload map[string]any) (base, taskID string, err error) {
@@ -185,9 +289,15 @@ func (p *APIMartProvider) submit(provider *model.Provider, path string, payload 
 	return base, taskID, nil
 }
 
-// awaitTask polls an apimart task to completion.
-func (p *APIMartProvider) awaitTask(provider *model.Provider, base, taskID string) (*apimartTask, error) {
-	pollURL := base + "/v1/tasks/" + taskID
+const (
+	apimartTasksPath           = "/v1/tasks/"
+	apimartMusicTasksPath      = "/v1/music/tasks/"
+	apimartDefaultMusicVersion = "v6"
+)
+
+// awaitTask polls an apimart task under tasksPath to completion.
+func (p *APIMartProvider) awaitTask(provider *model.Provider, base, tasksPath, taskID string) (*apimartTask, error) {
+	pollURL := base + tasksPath + taskID
 	deadline := time.Now().Add(taskPollTimeout)
 	for {
 		if time.Now().After(deadline) {

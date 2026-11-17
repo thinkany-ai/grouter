@@ -213,3 +213,101 @@ func TestAPIMartTaskFailure(t *testing.T) {
 		t.Errorf("expected failure message, got %v", err)
 	}
 }
+
+func TestAPIMartGenerateMusic(t *testing.T) {
+	var submitted map[string]any
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	mux.HandleFunc("/v1/music/generations", func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&submitted)
+		w.Write([]byte(`{"code":200,"data":[{"status":"submitted","task_id":"task_am_music"}]}`))
+	})
+	mux.HandleFunc("/v1/music/tasks/task_am_music", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"code":200,"data":{"id":"task_am_music","status":"completed","result":{"music":[{"audio_url":"https://am.example/a.mp3","duration":121.5},{"audio_url":"https://am.example/b.mp3","duration":118.5}]}}}`))
+	})
+
+	p := &model.Provider{Type: model.ProviderTypeAPIMart, Key: "k", BaseURL: server.URL}
+	req := &MediaRequest{
+		Model: "suno", Prompt: "synthwave, female vocal", Lyrics: "[Verse] night drive",
+		Seconds: 120, ResponseFormat: "WAV",
+		ExtraParams: map[string]any{"title": "Night Drive", "version": "v6-wild"},
+	}
+	result, err := (&APIMartProvider{}).GenerateMusic(p, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"model": "suno", "custom": true, "prompt": "[Verse] night drive", "style": "synthwave, female vocal",
+		"duration": float64(120), "audio_format": "wav", "title": "Night Drive", "version": "v6-wild",
+	}
+	for key, value := range want {
+		if submitted[key] != value {
+			t.Errorf("%s: got %v, want %v", key, submitted[key], value)
+		}
+	}
+	if result.Count != 2 || result.Seconds != 240 {
+		t.Errorf("usage: got %d files / %vs, want 2 / 240s", result.Count, result.Seconds)
+	}
+}
+
+func TestAPIMartMusicInspirationMode(t *testing.T) {
+	var submitted map[string]any
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	mux.HandleFunc("/v1/music/generations", func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&submitted)
+		w.Write([]byte(`{"code":200,"data":[{"task_id":"task_am_m2"}]}`))
+	})
+
+	p := &model.Provider{Type: model.ProviderTypeAPIMart, Key: "k", BaseURL: server.URL}
+	instrumental := true
+	req := &MediaRequest{Model: "suno", Prompt: "lo-fi piano with rain", Seconds: 60, Instrumental: &instrumental}
+	if err := (&APIMartProvider{}).SubmitMusicTask(p, req); err != nil {
+		t.Fatal(err)
+	}
+	if submitted["custom"] != false || submitted["prompt"] != "lo-fi piano with rain" || submitted["instrumental"] != true {
+		t.Errorf("inspiration request not built: %v", submitted)
+	}
+	if _, ok := submitted["duration"]; ok {
+		t.Errorf("duration only applies in custom mode: %v", submitted)
+	}
+	if submitted["version"] != "v6" {
+		t.Errorf("default version not applied: %v", submitted)
+	}
+}
+
+func TestAPIMartChat(t *testing.T) {
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer am-secret" {
+			t.Errorf("unexpected auth header: %s", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"c1","object":"chat.completion","model":"claude-haiku-5-5","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`))
+	})
+
+	p := &model.Provider{Type: model.ProviderTypeAPIMart, APIType: model.APITypeOther, Key: "am-secret", BaseURL: server.URL}
+	adapter := GetProvider(p)
+	if _, ok := adapter.(MusicProvider); !ok {
+		t.Fatalf("apimart adapter lost media support: %T", adapter)
+	}
+	resp, err := adapter.Send(p, &ChatRequest{Model: "claude-haiku-5-5", Messages: []ChatMessage{{Role: "user", Content: "hello"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Choices) != 1 {
+		t.Errorf("unexpected response: %+v", resp)
+	}
+	if got := GetProviderAPIType(p); got != model.APITypeOpenAI {
+		t.Errorf("api type: got %s, want openai", got)
+	}
+	p.APIType = model.APITypeAnthropic
+	if got := GetProviderAPIType(p); got != model.APITypeAnthropic {
+		t.Errorf("anthropic api type hidden by the media wrapper: got %s", got)
+	}
+}

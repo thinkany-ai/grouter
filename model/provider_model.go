@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,40 @@ func IsGenerationModelType(t string) bool {
 		return true
 	}
 	return false
+}
+
+// inputModalities lists the accepted input modalities in display order.
+var inputModalities = []string{"text", "image", "audio", "video"}
+
+// NormalizeInputModalities validates a comma-separated modality list and
+// returns it deduplicated in canonical order.
+func NormalizeInputModalities(raw string) (string, error) {
+	seen := map[string]bool{}
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if item == "" {
+			continue
+		}
+		if !slices.Contains(inputModalities, item) {
+			return "", fmt.Errorf("invalid input modality: %s", item)
+		}
+		seen[item] = true
+	}
+	out := make([]string, 0, len(seen))
+	for _, item := range inputModalities {
+		if seen[item] {
+			out = append(out, item)
+		}
+	}
+	return strings.Join(out, ","), nil
+}
+
+// InputModalityList returns the declared input modalities; nil when unknown.
+func (m *ProviderModel) InputModalityList() []string {
+	if m.InputModalities == "" {
+		return nil
+	}
+	return strings.Split(m.InputModalities, ",")
 }
 
 func IsValidBillingMode(mode string) bool {
@@ -123,7 +158,12 @@ type ProviderModel struct {
 	// PricingRules and clears it on the next save.
 	UpstreamVariants string `json:"upstream_variants" gorm:"type:text"`
 	ExtraParams      string `json:"extra_params" gorm:"type:text"` // JSON defaults; explicit caller params win
-	Status           int    `json:"status" gorm:"not null;default:1;index"`
+	// Model specs advertised to callers. InputModalities is a comma-separated
+	// subset of text,image,audio,video; empty and zero mean unknown.
+	InputModalities string `json:"input_modalities" gorm:"size:64"`
+	ContextLength   int64  `json:"context_length" gorm:"not null;default:0"`
+	MaxOutputTokens int64  `json:"max_output_tokens" gorm:"not null;default:0"`
+	Status          int    `json:"status" gorm:"not null;default:1;index"`
 	// Shared is reserved for the community supply pool: a user-owned model
 	// that opts in can be attached to platform routes and earn payouts.
 	Shared bool `json:"shared" gorm:"not null;default:false;index"`

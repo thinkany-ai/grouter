@@ -6,6 +6,8 @@ import { getRuntimeMeta, isCallableApiKey, listApiKeys, listPlaygroundModels, ty
 import { useAuth } from "@/lib/auth"
 import { makeCurl } from "@/lib/curl"
 import { PlaygroundCurl } from "@/components/playground-curl"
+import { HoverTip } from "@/components/hover-tip"
+import { playgroundParamPresets } from "@/lib/playground-params"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
@@ -120,16 +122,26 @@ export default function PlaygroundPage() {
   const mediaGroup = MEDIA_MODEL_GROUPS.find(g => g.type === modelType)
   const surfaceGroup = mediaGroup
 
+  // Switching to another model type swaps in the params the docs list for it,
+  // with defaults filled where they exist; staying within a type keeps edits.
+  const [paramsType, setParamsType] = useState<string | null>(null)
+  if (paramsType !== modelType) {
+    setParamsType(modelType)
+    setParams(playgroundParamPresets(modelType).map(p => ({ key: p.key, value: p.value ?? "" })))
+  }
+  const presetFor = (key: string) => playgroundParamPresets(modelType).find(p => p.key === key.trim())
+
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }) }, [messages, sending])
 
   const setParamAt = (i: number, patch: Partial<{ key: string; value: string }>) => setParams(prev => prev.map((p, idx) => idx === i ? { ...p, ...patch } : p))
   const addParam = () => setParams(prev => [...prev, { key: "", value: "" }])
   const removeParamAt = (i: number) => setParams(prev => prev.filter((_, idx) => idx !== i))
-  // Values keep their JSON type when parseable ("0.2" -> number), else string
+  // Values keep their JSON type when parseable ("0.2" -> number), else string.
+  // Rows left empty are not sent, so unfilled documented params stay unset.
   const extraPayload = () => {
     const obj: Record<string, unknown> = {}
     for (const p of params) {
-      if (!p.key.trim()) continue
+      if (!p.key.trim() || p.value.trim() === "") continue
       try { obj[p.key.trim()] = JSON.parse(p.value) } catch { obj[p.key.trim()] = p.value }
     }
     return obj
@@ -146,7 +158,7 @@ export default function PlaygroundPage() {
       audio: new Set(["duration", "n", "voice", "response_format", "audio", "speed", "async", "user", "seconds"]),
       music: new Set(["duration", "n", "response_format", "audio", "lyrics", "instrumental", "speed", "async", "user", "seconds"]),
     }
-    const standard = standardByType[modelType] ?? new Set<string>()
+    const standard = new Set([...(standardByType[modelType] ?? []), ...playgroundParamPresets(modelType).map(p => p.key)])
     const providerParams: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(extras)) {
       if (standard.has(key)) payload[key] = value
@@ -332,11 +344,14 @@ export default function PlaygroundPage() {
         <div className="grid gap-2">
           <div className="flex items-center justify-between"><Label>{t("Params")}</Label><Button variant="outline" size="sm" onClick={addParam}><Plus className="mr-1 h-3.5 w-3.5"/>{t("Add")}</Button></div>
           {params.length === 0 && <p className="rounded-md border border-dashed px-2 py-2 text-center text-xs text-muted-foreground">{t("No extra params.")}</p>}
-          {params.map((p, i) => <div key={i} className="grid grid-cols-[1fr_1fr_28px] items-center gap-1.5">
-            <Input value={p.key} onChange={e => setParamAt(i, { key: e.target.value })} placeholder="temperature" className="font-mono text-xs"/>
-            <Input value={p.value} onChange={e => setParamAt(i, { value: e.target.value })} placeholder="0.2" className="font-mono text-xs"/>
+          {params.map((p, i) => {
+            const preset = presetFor(p.key)
+            const keyInput = <Input value={p.key} onChange={e => setParamAt(i, { key: e.target.value })} placeholder="temperature" className="font-mono text-xs"/>
+            return <div key={i} className="grid grid-cols-[1fr_1fr_28px] items-center gap-1.5">
+            {preset ? <HoverTip width={260} trigger={keyInput} className="text-xs leading-5 text-muted-foreground">{t(preset.description)}</HoverTip> : keyInput}
+            <Input value={p.value} onChange={e => setParamAt(i, { value: e.target.value })} placeholder={preset?.placeholder ?? "0.2"} className="font-mono text-xs"/>
             <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Remove param" onClick={() => removeParamAt(i)}><X className="h-3.5 w-3.5 text-muted-foreground"/></Button>
-          </div>)}
+          </div>})}
         </div>
         {lastCall && <div className="space-y-1 rounded-md border bg-muted/25 p-3 text-xs text-muted-foreground">
           <div className="font-medium text-foreground">{t("Last request")}</div>

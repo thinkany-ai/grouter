@@ -18,6 +18,8 @@ type MiniMaxProvider struct {
 	chat Provider
 }
 
+func (p *MiniMaxProvider) chatAdapter() Provider { return p.chat }
+
 func (p *MiniMaxProvider) Send(provider *model.Provider, req *ChatRequest) (*ChatResponse, error) {
 	return p.chat.Send(provider, req)
 }

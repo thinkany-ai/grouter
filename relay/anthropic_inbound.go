@@ -251,7 +251,11 @@ func AnthropicMessages(c *gin.Context) {
 
 // GetProviderAPIType resolves the wire protocol the provider adapter speaks.
 func GetProviderAPIType(p *model.Provider) string {
-	if _, ok := GetProvider(p).(*AnthropicProvider); ok {
+	adapter := GetProvider(p)
+	if wrapper, ok := adapter.(chatDelegator); ok {
+		adapter = wrapper.chatAdapter()
+	}
+	if _, ok := adapter.(*AnthropicProvider); ok {
 		return model.APITypeAnthropic
 	}
 	return model.APITypeOpenAI

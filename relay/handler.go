@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -678,7 +679,7 @@ func ListModels(c *gin.Context) {
 
 	models := []gin.H{}
 	seen := map[string]bool{}
-	add := func(name, displayName, modelType string) {
+	add := func(name, displayName, modelType string, specs modelSpecs) {
 		if modelType != "" && !model.IsGenerationModelType(modelType) {
 			return
 		}
@@ -699,6 +700,15 @@ func ListModels(c *gin.Context) {
 		if displayName != "" {
 			entry["display_name"] = displayName
 		}
+		if specs.ContextLength > 0 {
+			entry["context_length"] = specs.ContextLength
+		}
+		if specs.MaxOutputTokens > 0 {
+			entry["max_output_tokens"] = specs.MaxOutputTokens
+		}
+		if len(specs.InputModalities) > 0 {
+			entry["input_modalities"] = specs.InputModalities
+		}
 		models = append(models, entry)
 	}
 
@@ -707,7 +717,7 @@ func ListModels(c *gin.Context) {
 			continue
 		}
 		if routeHasUsableMember(&r) {
-			add(r.PublicModel, r.DisplayName, r.ModelType)
+			add(r.PublicModel, r.DisplayName, r.ModelType, routeSpecs(&r))
 		} else {
 			// An enabled route shadows same-named models even when it has no
 			// usable member, so don't list the name at all
@@ -727,7 +737,7 @@ func ListModels(c *gin.Context) {
 	}
 	for _, m := range providerModels {
 		if m.Status == 1 && m.Provider.Status == 1 {
-			add(m.QualifiedName(), m.DisplayName, m.ModelType)
+			add(m.QualifiedName(), m.DisplayName, m.ModelType, providerModelSpecs(&m))
 		}
 	}
 
@@ -735,6 +745,48 @@ func ListModels(c *gin.Context) {
 		"object": "list",
 		"data":   models,
 	})
+}
+
+// modelSpecs are the caller-visible limits listed with a model; zero and
+// empty mean unknown.
+type modelSpecs struct {
+	ContextLength   int64
+	MaxOutputTokens int64
+	InputModalities []string
+}
+
+func providerModelSpecs(m *model.ProviderModel) modelSpecs {
+	return modelSpecs{ContextLength: m.ContextLength, MaxOutputTokens: m.MaxOutputTokens, InputModalities: m.InputModalityList()}
+}
+
+// routeSpecs advertises what every usable member can serve, since any of
+// them may take a request: the smallest declared limits and the modalities
+// common to all members that declare them.
+func routeSpecs(r *model.ModelRoute) modelSpecs {
+	var specs modelSpecs
+	declared := false
+	for _, member := range r.Members {
+		pm := &member.ProviderModel
+		if member.Status != 1 || pm.Status != 1 || pm.Provider.Status != 1 {
+			continue
+		}
+		if pm.ContextLength > 0 && (specs.ContextLength == 0 || pm.ContextLength < specs.ContextLength) {
+			specs.ContextLength = pm.ContextLength
+		}
+		if pm.MaxOutputTokens > 0 && (specs.MaxOutputTokens == 0 || pm.MaxOutputTokens < specs.MaxOutputTokens) {
+			specs.MaxOutputTokens = pm.MaxOutputTokens
+		}
+		modalities := pm.InputModalityList()
+		if modalities == nil {
+			continue
+		}
+		if !declared {
+			specs.InputModalities, declared = modalities, true
+			continue
+		}
+		specs.InputModalities = slices.DeleteFunc(specs.InputModalities, func(item string) bool { return !slices.Contains(modalities, item) })
+	}
+	return specs
 }
 
 func routeHasUsableMember(r *model.ModelRoute) bool {

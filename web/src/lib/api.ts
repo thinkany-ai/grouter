@@ -313,6 +313,9 @@ export interface ProviderModel {
   pricing_rules: string
   upstream_variants: string
   extra_params: string
+  input_modalities: string // comma-separated subset of text,image,audio,video; empty = unknown
+  context_length: number // tokens; 0 = unknown
+  max_output_tokens: number // tokens; 0 = unknown
   status: number
   last_test_at: string | null // most recent one-click connectivity test
   last_test_ok: boolean

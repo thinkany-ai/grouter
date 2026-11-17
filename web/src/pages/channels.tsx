@@ -273,7 +273,10 @@ const apiTypeLabel = (value: string) =>
 const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, type: number, modelType: string) => {
   const base = (baseUrl || "https://api.example.com").replace(/\/+$/, "")
   if (type === 11) return `${base}/api/v1/jobs/createTask` // Kie
-  if (type === 12) return `${base}/v1/${modelType === "video" ? "videos" : "images"}/generations` // APIMart
+  if (type === 12) { // APIMart: media on its task API, text on its OpenAI/Anthropic endpoints
+    if (modelType === "chat") return `${base}/v1/${apiType === "anthropic" ? "messages" : "chat/completions"}`
+    return `${base}/v1/${modelType === "video" ? "videos" : modelType === "music" ? "music" : "images"}/generations`
+  }
   if (type === 14) { // ElevenLabs: a different endpoint per media kind
     if (modelType === "music") return `${base}/v1/music`
     if (testModel.toLowerCase().includes("sound")) return `${base}/v1/sound-generation`

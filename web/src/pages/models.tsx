@@ -57,7 +57,7 @@ const CONDITION_PATHS: Record<string, string[]> = {
   audio: ["audio", "voice", "duration", "response_format", "params.variant"],
   music: ["audio", "lyrics", "instrumental", "duration", "params.variant"],
 }
-type Form = { provider_id: string; name: string; display_name: string; model_type: string; pricingRules: PricingRuleRow[]; params: ParamRow[]; enabled: boolean }
+type Form = { provider_id: string; name: string; display_name: string; model_type: string; pricingRules: PricingRuleRow[]; params: ParamRow[]; input_modalities: string[]; context_length: string; max_output_tokens: string; enabled: boolean }
 
 const newCharge = (unit: ChargeUnit, price = ""): ChargeRow => ({ unit, price, condition_logic: "all", conditions: [], parameter_path: "", included_units: "0" })
 const defaultCharges = (modelType: string): ChargeRow[] => {
@@ -72,7 +72,27 @@ const defaultCharges = (modelType: string): ChargeRow[] => {
 }
 
 const defaultRule = (modelType: string, upstreamModel = ""): PricingRuleRow => ({ name: "", condition_logic: "all", conditions: [], upstream_model: upstreamModel, params: [], charges: defaultCharges(modelType) })
-const emptyForm: Form = { provider_id: "", name: "", display_name: "", model_type: "chat", pricingRules: [defaultRule("chat")], params: [], enabled: true }
+const emptyForm: Form = { provider_id: "", name: "", display_name: "", model_type: "chat", pricingRules: [defaultRule("chat")], params: [], input_modalities: ["text"], context_length: "", max_output_tokens: "", enabled: true }
+
+// Model specs are entered in thousands of tokens (1M context = 1000) and
+// listed in short form ("1M", "384K").
+const INPUT_MODALITIES = ["text", "image", "audio", "video"] as const
+const parseKTokens = (raw: string): number | null => {
+  if (!raw.trim()) return 0
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? Math.round(value * 1_000) : null
+}
+const formatTokenCount = (n: number) => !n ? "" : n % 1_000_000 === 0 ? `${n / 1_000_000}M` : n % 1_000 === 0 ? `${n / 1_000}K` : String(n)
+const specFields = (m: ProviderModel) => ({
+  input_modalities: m.input_modalities ? m.input_modalities.split(",") : [],
+  context_length: m.context_length ? String(m.context_length / 1_000) : "",
+  max_output_tokens: m.max_output_tokens ? String(m.max_output_tokens / 1_000) : "",
+})
+const specSummary = (m: ProviderModel, t: (key: string, vars?: Record<string, string | number>) => string) => [
+  m.context_length ? t("{count} context", { count: formatTokenCount(m.context_length) }) : "",
+  m.max_output_tokens ? t("{count} max output", { count: formatTokenCount(m.max_output_tokens) }) : "",
+  m.input_modalities ? m.input_modalities.replaceAll(",", "/") : "",
+].filter(Boolean)
 
 const suggestKnownPricing = (form: Form, provider: Provider | undefined): Form => {
   if ((form.model_type !== "audio" && form.model_type !== "music") || form.pricingRules.length !== 1 || form.pricingRules[0].conditions.length > 0 || form.pricingRules[0].charges.some(c => Number(c.price) !== 0)) return form
@@ -402,7 +422,7 @@ export default function ModelsPage() {
   }
   const startEdit = (m: ProviderModel) => {
     setEditing(m)
-    setForm({ provider_id: String(m.provider_id), name: m.name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: editableRules(m), params: paramsToRows(m.extra_params), enabled: m.status === 1 })
+    setForm({ provider_id: String(m.provider_id), name: m.name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: editableRules(m), params: paramsToRows(m.extra_params), ...specFields(m), enabled: m.status === 1 })
     setTestResult(null)
     setOpen(true)
   }
@@ -415,7 +435,7 @@ export default function ModelsPage() {
       suffix++
     }
     setEditing(null)
-    setForm({ provider_id: String(m.provider_id), name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: editableRules(m), params: paramsToRows(m.extra_params), enabled: m.status === 1 })
+    setForm({ provider_id: String(m.provider_id), name, display_name: m.display_name, model_type: m.model_type || "chat", pricingRules: editableRules(m), params: paramsToRows(m.extra_params), ...specFields(m), enabled: m.status === 1 })
     setTestResult(null)
     setOpen(true)
   }
@@ -427,6 +447,7 @@ export default function ModelsPage() {
     const creditPrice = charge("provider_credits")
     const billingMode = creditPrice !== 0 ? "provider_credits" : characterPrice !== 0 ? "input_characters" : "media"
     const legacyUpstream = configuredUpstream(form)
+    const chat = form.model_type === "chat"
     return {
       provider_id: Number(form.provider_id), name: form.name.trim(), display_name: form.display_name.trim(), upstream_model: legacyUpstream, edit_upstream_model: "", model_type: form.model_type,
       billing_mode: billingMode,
@@ -434,7 +455,9 @@ export default function ModelsPage() {
       image_price_micro_usd: form.model_type === "image" ? charge("output") : 0,
       ...mediaPricePayload(form.model_type, charge("output"), charge("second"), editing ?? undefined),
       credit_price_micro_usd_per_k: creditPrice || characterPrice,
-      pricing_rules: rowsToPricingRules(form.pricingRules, form.model_type), upstream_variants: "", extra_params: rowsToParams(form.params), status: form.enabled ? 1 : 0,
+      pricing_rules: rowsToPricingRules(form.pricingRules, form.model_type), upstream_variants: "", extra_params: rowsToParams(form.params),
+      input_modalities: chat ? form.input_modalities.join(",") : "", context_length: chat ? parseKTokens(form.context_length) ?? 0 : 0, max_output_tokens: chat ? parseKTokens(form.max_output_tokens) ?? 0 : 0,
+      status: form.enabled ? 1 : 0,
     }
   }
   const setParamAt = (i: number, patch: Partial<ParamRow>) => setForm(f => ({ ...f, params: f.params.map((p, idx) => idx === i ? { ...p, ...patch } : p) }))
@@ -512,6 +535,12 @@ export default function ModelsPage() {
       const keys = rule.params.map(param => param.key.trim()).filter(Boolean)
       return new Set(keys).size !== keys.length
     })) { toast({ title: t("A request variant cannot repeat the same override parameter"), variant: "destructive" }); return }
+    if (form.model_type === "chat") {
+      const contextLength = parseKTokens(form.context_length)
+      const maxOutput = parseKTokens(form.max_output_tokens)
+      if (contextLength === null || maxOutput === null) { toast({ title: t("Context length and max output must be non-negative numbers in K tokens"), variant: "destructive" }); return }
+      if (contextLength > 0 && maxOutput > contextLength) { toast({ title: t("Max output cannot exceed the context length"), variant: "destructive" }); return }
+    }
     const fallbackIndexes = form.pricingRules.map((rule, index) => rule.conditions.length === 0 ? index : -1).filter(index => index >= 0)
     if (fallbackIndexes.length > 1 || (fallbackIndexes.length === 1 && fallbackIndexes[0] !== form.pricingRules.length - 1)) { toast({ title: t("The default pricing rule must be the only conditionless rule and appear last"), variant: "destructive" }); return }
     setSaving(true)
@@ -665,6 +694,7 @@ export default function ModelsPage() {
             </button>
           </div>
           {m.display_name && m.display_name !== m.name && <div className="mt-0.5 text-xs text-muted-foreground">{m.display_name}</div>}
+          {specSummary(m, t).length > 0 && <div className="mt-0.5 text-xs text-muted-foreground">{specSummary(m, t).join(" · ")}</div>}
         </TableCell>
         <TableCell>
           <div className="text-sm">{t(MODEL_TYPE_OPTIONS.find(o => o.value === (m.model_type || "chat"))?.label ?? m.model_type)}</div>
@@ -701,6 +731,19 @@ export default function ModelsPage() {
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>{MODEL_TYPE_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{t(o.label)}</SelectItem>)}</SelectContent>
         </Select></div></div>
+      {form.model_type === "chat" && <div className="grid gap-3 rounded-md border p-3">
+        <div><Label>{t("Model specs")} <span className="font-normal text-muted-foreground">({t("optional")})</span></Label><p className="mt-0.5 text-xs text-muted-foreground">{t("Listed in /v1/models so callers know the limits. Leave blank when unknown.")}</p></div>
+        <div className="grid grid-cols-[1fr_1fr_1.4fr] gap-4">
+          <div className="grid gap-2"><span className="text-xs text-muted-foreground">{t("Context length")}</span><div className="relative"><Input type="number" min="0" step="any" value={form.context_length} onChange={e => setForm(f => ({...f, context_length: e.target.value}))} placeholder="1000" className="pr-20 tabular-nums"/><span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">K tokens</span></div></div>
+          <div className="grid gap-2"><span className="text-xs text-muted-foreground">{t("Max output")}</span><div className="relative"><Input type="number" min="0" step="any" value={form.max_output_tokens} onChange={e => setForm(f => ({...f, max_output_tokens: e.target.value}))} placeholder="384" className="pr-20 tabular-nums"/><span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">K tokens</span></div></div>
+          <div className="grid gap-2"><span className="text-xs text-muted-foreground">{t("Input modalities")}</span>
+            <div className="flex h-9 items-center gap-1.5">{INPUT_MODALITIES.map(modality => {
+              const on = form.input_modalities.includes(modality)
+              return <button key={modality} type="button" aria-pressed={on} onClick={() => setForm(f => ({...f, input_modalities: on ? f.input_modalities.filter(item => item !== modality) : INPUT_MODALITIES.filter(item => item === modality || f.input_modalities.includes(item))}))} className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${on ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>{t(modality === "text" ? "Text" : modality === "image" ? "Image" : modality === "audio" ? "Audio" : "Video")}</button>
+            })}</div>
+          </div>
+        </div>
+      </div>}
       <div className="overflow-hidden rounded-xl border border-indigo-200/70 bg-indigo-50/25 dark:border-indigo-900/60 dark:bg-indigo-950/15">
         <div className="flex items-start justify-between gap-4 border-b border-indigo-200/60 px-4 py-3 dark:border-indigo-900/50">
           <div className="flex min-w-0 gap-2.5">

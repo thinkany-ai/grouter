@@ -24,7 +24,18 @@ func GetProvider(p *model.Provider) Provider {
 		// whichever dialect api_type selected above.
 		return &MiniMaxProvider{chat: adapter}
 	}
+	if p.Type == model.ProviderTypeAPIMart {
+		// APIMart serves image, video and music on its own task API while chat
+		// goes through its OpenAI- or Anthropic-compatible endpoint.
+		return &APIMartProvider{chat: adapter}
+	}
 	return adapter
+}
+
+// chatDelegator is implemented by media adapters that hand chat to another
+// adapter, so the wire protocol can be read through the wrapper.
+type chatDelegator interface {
+	chatAdapter() Provider
 }
 
 // chatAdapterFor resolves the adapter that speaks a provider's request format.
@@ -44,8 +55,6 @@ func chatAdapterFor(p *model.Provider) Provider {
 			return &FalProvider{}
 		case model.ProviderTypeKie:
 			return &KieProvider{}
-		case model.ProviderTypeAPIMart:
-			return &APIMartProvider{}
 		case model.ProviderTypeReplicate:
 			return &ReplicateProvider{}
 		case model.ProviderTypeElevenLabs:
@@ -67,8 +76,6 @@ func chatAdapterFor(p *model.Provider) Provider {
 		return &FalProvider{}
 	case model.ProviderTypeKie:
 		return &KieProvider{}
-	case model.ProviderTypeAPIMart:
-		return &APIMartProvider{}
 	case model.ProviderTypeReplicate:
 		return &ReplicateProvider{}
 	case model.ProviderTypeElevenLabs:

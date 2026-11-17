@@ -28,3 +28,16 @@ func TestIsValidBillingMode(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeInputModalities(t *testing.T) {
+	got, err := NormalizeInputModalities(" Image, text ,image,")
+	if err != nil || got != "text,image" {
+		t.Fatalf("got %q, %v; want canonical text,image", got, err)
+	}
+	if got, err := NormalizeInputModalities(""); err != nil || got != "" {
+		t.Fatalf("empty input should stay unknown, got %q, %v", got, err)
+	}
+	if _, err := NormalizeInputModalities("text,pdf"); err == nil {
+		t.Fatal("unknown modality should be rejected")
+	}
+}

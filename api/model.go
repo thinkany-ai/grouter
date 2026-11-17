@@ -38,7 +38,21 @@ type ProviderModelRequest struct {
 	PricingRules                 string `json:"pricing_rules"`
 	UpstreamVariants             string `json:"upstream_variants"`
 	ExtraParams                  string `json:"extra_params"`
+	InputModalities              string `json:"input_modalities"`
+	ContextLength                int64  `json:"context_length"`
+	MaxOutputTokens              int64  `json:"max_output_tokens"`
 	Status                       *int   `json:"status"`
+}
+
+// normalizedSpecs validates the advertised model specs.
+func (r *ProviderModelRequest) normalizedSpecs() (string, error) {
+	if r.ContextLength < 0 || r.MaxOutputTokens < 0 {
+		return "", fmt.Errorf("context_length and max_output_tokens must not be negative")
+	}
+	if r.ContextLength > 0 && r.MaxOutputTokens > r.ContextLength {
+		return "", fmt.Errorf("max_output_tokens cannot exceed context_length")
+	}
+	return model.NormalizeInputModalities(r.InputModalities)
 }
 
 func (r *ProviderModelRequest) normalizedModelType() (string, bool) {
@@ -132,6 +146,11 @@ func CreateProviderModel(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	inputModalities, err := req.normalizedSpecs()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	status := 1
 	if req.Status != nil {
 		status = *req.Status
@@ -158,6 +177,9 @@ func CreateProviderModel(c *gin.Context) {
 		PricingRules:                 req.PricingRules,
 		UpstreamVariants:             req.UpstreamVariants,
 		ExtraParams:                  req.ExtraParams,
+		InputModalities:              inputModalities,
+		ContextLength:                req.ContextLength,
+		MaxOutputTokens:              req.MaxOutputTokens,
 		Status:                       status,
 	}
 	if err := model.CreateProviderModel(m); err != nil {
@@ -214,6 +236,11 @@ func UpdateProviderModel(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	inputModalities, err := req.normalizedSpecs()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	m.ProviderID, m.UpstreamModel = req.ProviderID, req.UpstreamModel
 	m.EditUpstreamModel = req.EditUpstreamModel
 	m.Name = req.Name
@@ -233,6 +260,7 @@ func UpdateProviderModel(c *gin.Context) {
 	m.PricingRules = req.PricingRules
 	m.UpstreamVariants = req.UpstreamVariants
 	m.ExtraParams = req.ExtraParams
+	m.InputModalities, m.ContextLength, m.MaxOutputTokens = inputModalities, req.ContextLength, req.MaxOutputTokens
 	if req.Status != nil {
 		m.Status = *req.Status
 	}
