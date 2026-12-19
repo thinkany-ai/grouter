@@ -18,8 +18,10 @@ export default defineConfig({
     },
   },
   server: {
+    port: 18012,
+    strictPort: true,
     proxy: {
-      '/api': 'http://localhost:8080',
+      '/api': 'http://localhost:18013',
     },
   },
 })
