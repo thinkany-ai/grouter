@@ -5,7 +5,7 @@ gRouter is a self-hosted AI gateway and control plane. It provides one OpenAI-co
 ## Features
 
 - Unified chat, image, video, audio and music generation endpoints
-- Model providers for OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, and custom APIs
+- Model providers for OpenAI, Anthropic, Azure OpenAI, Gemini, OpenRouter, DeepSeek, MiniMax, fal.ai, Replicate, Kie, APIMart, ElevenLabs, Yir, and custom APIs
 - Weighted and priority-based routing with failover for models
 - Multi-tenant username/password authentication
 - Per-user API keys, logs, wallet balances, and transaction history
@@ -211,7 +211,7 @@ Available model endpoints:
 | `POST` | `/api/v1/chat/completions` | OpenAI-compatible chat completion. |
 | `POST` | `/api/v1/images/generations` | OpenAI-compatible image generation. Pass `"image": [url or data URI, ...]` for image-to-image editing; add `"async": true` to run as a background task. |
 | `GET` | `/api/v1/images/generations/{id}` | Poll an async image task. Returns `queued`/`in_progress`/`completed`/`failed`; on completion the standard Images response is embedded under `result`. |
-| `POST` | `/api/v1/videos/generations` | Unified video generation for fal, Replicate, Kie and APIMart. Use `"duration"` for length. Top-level `first_image_url`/`last_image_url` drive keyframe video, while `reference_image_urls`/`reference_audio_urls`/`reference_video_urls` drive reference-to-video. Omit media fields for text-to-video. Asynchronous by default; pass `"async": false` to block. |
+| `POST` | `/api/v1/videos/generations` | Unified video generation for fal, Replicate, Kie, APIMart and Yir. Use `"duration"` for length. Top-level `first_image_url`/`last_image_url` drive keyframe video, while `reference_image_urls`/`reference_audio_urls`/`reference_video_urls` drive reference-to-video. Omit media fields for text-to-video. Asynchronous by default; pass `"async": false` to block. |
 | `GET` | `/api/v1/videos/generations/{id}` | Poll a video job. On completion the clips are listed under `data[].url`. |
 | `GET` | `/api/v1/videos/generations/{id}/content` | Stream the finished clip's bytes. Range requests are forwarded. |
 | `GET` | `/api/v1/videos/generations` | List your recent video jobs. |

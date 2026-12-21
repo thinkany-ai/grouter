@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // adapterParamKeys are legacy/internal adapter directives. New model
@@ -98,6 +99,9 @@ func applyVideoDefaultDuration(seconds *Seconds, params map[string]any) error {
 	}
 	value, ok := params["duration"]
 	if !ok {
+		return nil
+	}
+	if text, ok := value.(string); ok && strings.EqualFold(strings.TrimSpace(text), "auto") {
 		return nil
 	}
 	raw, err := json.Marshal(value)

@@ -64,6 +64,14 @@ func TestFetchBalance(t *testing.T) {
 			value:  7500, unit: "characters",
 		},
 		{
+			name: "yir wallet balance",
+			provider: func(base string) model.Provider {
+				return model.Provider{Type: model.ProviderTypeYir, Key: "k", BaseURL: base}
+			},
+			routes: map[string]string{"/v1/balance": `{"object":"balance","currency":"USD","available_amount":"42.75","held_amount":"0.00","total_amount":"42.75"}`},
+			value:  42.75, unit: "USD",
+		},
+		{
 			name: "new-api gateway: total quota minus usage in cents",
 			provider: func(base string) model.Provider {
 				return model.Provider{Type: model.ProviderTypeCustom, Key: "k", BaseURL: base + "/v1"}

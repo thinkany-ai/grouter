@@ -25,11 +25,15 @@ const (
 	ProviderTypeAPIMart    = 12
 	ProviderTypeReplicate  = 13
 	ProviderTypeElevenLabs = 14
+	// Provider types 15..21 belonged to retired service/runtime integrations
+	// and remain reserved so legacy database rows stay excluded from models.
+	ProviderTypeYir = 22
 )
 
 // IsModelProviderType reports whether a provider kind belongs in the model catalog.
 func IsModelProviderType(providerType int) bool {
-	return providerType >= ProviderTypeOpenAI && providerType <= ProviderTypeElevenLabs
+	return (providerType >= ProviderTypeOpenAI && providerType <= ProviderTypeElevenLabs) ||
+		providerType == ProviderTypeYir
 }
 
 // API types (wire protocol)
@@ -249,6 +253,8 @@ func (p *Provider) DefaultBaseURL() string {
 		return "https://api.replicate.com"
 	case ProviderTypeElevenLabs:
 		return "https://api.elevenlabs.io"
+	case ProviderTypeYir:
+		return "https://gateway.yir.ai"
 	default:
 		return p.BaseURL
 	}
@@ -349,6 +355,8 @@ func ProviderTypeName(t int) string {
 		return "Replicate"
 	case ProviderTypeElevenLabs:
 		return "ElevenLabs"
+	case ProviderTypeYir:
+		return "Yir"
 	default:
 		return "Unknown"
 	}

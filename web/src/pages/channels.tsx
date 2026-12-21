@@ -90,12 +90,13 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   12: { label: "APIMart", name: "apimart", api_type: "other", base_url: "https://api.apimart.ai", test_model: "gpt-image-2", test_model_type: "image" },
   13: { label: "Replicate", name: "replicate", api_type: "other", base_url: "https://api.replicate.com", test_model: "google/veo-3-fast", test_model_type: "video" },
   14: { label: "ElevenLabs", name: "elevenlabs", api_type: "other", base_url: "https://api.elevenlabs.io", test_model: "eleven_multilingual_v2", test_model_type: "audio" },
+  22: { label: "Yir", name: "yir", api_type: "other", base_url: "https://gateway.yir.ai", test_model: "bytedance/seedance-2.0", test_model_type: "video" },
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
 const PROVIDER_TYPE_GROUPS = [
   { label: "Language models", types: [1, 2, 6, 8, 9, 10] },
-  { label: "Media generation", types: [7, 11, 12, 13, 14] },
+  { label: "Media generation", types: [7, 11, 12, 13, 14, 22] },
   { label: "Custom integrations", types: [5] },
 ] as const
 const TYPE_ORDER: number[] = PROVIDER_TYPE_GROUPS.flatMap((group) => [...group.types])
@@ -281,6 +282,12 @@ const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, ty
     if (modelType === "music") return `${base}/v1/music`
     if (testModel.toLowerCase().includes("sound")) return `${base}/v1/sound-generation`
     return `${base}/v1/text-to-speech/{voice_id}`
+  }
+  if (type === 22) { // Yir: unified async media gateway
+    const host = base.replace(/\/v1$/, "")
+    if (modelType === "video") return `${host}/v1/videos/generations`
+    if (modelType === "audio" || modelType === "music") return `${host}/v1/audio/generations`
+    return `${host}/v1/images/generations`
   }
   if (type === 9 && (modelType === "audio" || modelType === "music")) { // MiniMax native media APIs
     // The configured base URL points at MiniMax's chat dialect; media lives

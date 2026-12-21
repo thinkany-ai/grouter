@@ -46,6 +46,8 @@ func FetchBalance(p *model.Provider) (*Balance, error) {
 		return falBalance(p)
 	case model.ProviderTypeElevenLabs:
 		return elevenLabsBalance(p)
+	case model.ProviderTypeYir:
+		return yirBalance(p)
 	case model.ProviderTypeCustom, model.ProviderTypeOpenAI, model.ProviderTypeAnthropic:
 		if isOfficialHost(p.DefaultBaseURL()) {
 			return nil, &ErrBalanceUnsupported{"the official API does not report a balance to API keys"}
@@ -201,6 +203,36 @@ func elevenLabsBalance(p *model.Provider) (*Balance, error) {
 		return nil, err
 	}
 	return &Balance{Value: float64(res.CharacterLimit - res.CharacterCount), Unit: "characters"}, nil
+}
+
+// yirBalance: GET /v1/balance → available_amount (USD decimal string).
+func yirBalance(p *model.Provider) (*Balance, error) {
+	var res struct {
+		Currency        string `json:"currency"`
+		AvailableAmount string `json:"available_amount"`
+		TotalAmount     string `json:"total_amount"`
+	}
+	base := strings.TrimRight(p.DefaultBaseURL(), "/")
+	base = strings.TrimSuffix(base, "/v1")
+	if _, err := getBalanceJSON(base+"/v1/balance", bearer(p.Key), &res); err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(res.AvailableAmount)
+	if raw == "" {
+		raw = strings.TrimSpace(res.TotalAmount)
+	}
+	if raw == "" {
+		return nil, errors.New("Yir returned no balance")
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return nil, fmt.Errorf("unreadable Yir balance %q", raw)
+	}
+	unit := strings.ToUpper(strings.TrimSpace(res.Currency))
+	if unit == "" {
+		unit = "USD"
+	}
+	return &Balance{Value: value, Unit: unit}, nil
 }
 
 // newAPIBalance reads the OpenAI-legacy billing endpoints new-api / one-api

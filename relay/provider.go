@@ -59,6 +59,8 @@ func chatAdapterFor(p *model.Provider) Provider {
 			return &ReplicateProvider{}
 		case model.ProviderTypeElevenLabs:
 			return &ElevenLabsProvider{}
+		case model.ProviderTypeYir:
+			return &YirProvider{}
 		default:
 			return &OpenAIProvider{}
 		}
@@ -80,6 +82,8 @@ func chatAdapterFor(p *model.Provider) Provider {
 		return &ReplicateProvider{}
 	case model.ProviderTypeElevenLabs:
 		return &ElevenLabsProvider{}
+	case model.ProviderTypeYir:
+		return &YirProvider{}
 	default:
 		return &OpenAIProvider{}
 	}
