@@ -29,6 +29,11 @@ func GetProvider(p *model.Provider) Provider {
 		// goes through its OpenAI- or Anthropic-compatible endpoint.
 		return &APIMartProvider{chat: adapter}
 	}
+	if p.Type == model.ProviderTypeTokenRouter {
+		// TokenRouter serves video, image and speech on its own endpoints while
+		// chat goes through its OpenAI- or Anthropic-compatible endpoint.
+		return &TokenRouterProvider{chat: adapter}
+	}
 	return adapter
 }
 

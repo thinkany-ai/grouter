@@ -104,6 +104,9 @@ func applyVideoDefaultDuration(seconds *Seconds, params map[string]any) error {
 	if text, ok := value.(string); ok && strings.EqualFold(strings.TrimSpace(text), "auto") {
 		return nil
 	}
+	if n, ok := numberParam(value); ok && n == -1 {
+		return nil
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("default duration must be a positive number: %w", err)

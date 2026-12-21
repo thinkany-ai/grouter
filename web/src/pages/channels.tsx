@@ -91,12 +91,13 @@ const PROVIDER_PRESETS: Record<number, ProviderPreset> = {
   13: { label: "Replicate", name: "replicate", api_type: "other", base_url: "https://api.replicate.com", test_model: "google/veo-3-fast", test_model_type: "video" },
   14: { label: "ElevenLabs", name: "elevenlabs", api_type: "other", base_url: "https://api.elevenlabs.io", test_model: "eleven_multilingual_v2", test_model_type: "audio" },
   22: { label: "Yir", name: "yir", api_type: "other", base_url: "https://gateway.yir.ai", test_model: "bytedance/seedance-2.0", test_model_type: "video" },
+  23: { label: "TokenRouter", name: "tokenrouter", api_type: "other", base_url: "https://api.tokenrouter.cheap", test_model: "seedance-2.0-mini", test_model_type: "video" },
   6: { label: "OpenRouter", name: "openrouter", api_type: "openai", base_url: "https://openrouter.ai/api", test_model: "openai/gpt-4o-mini" },
   5: { label: "Custom", name: "", api_type: "openai", base_url: "", test_model: "" },
 }
 const PROVIDER_TYPE_GROUPS = [
   { label: "Language models", types: [1, 2, 6, 8, 9, 10] },
-  { label: "Media generation", types: [7, 11, 12, 13, 14, 22] },
+  { label: "Media generation", types: [7, 11, 12, 13, 14, 22, 23] },
   { label: "Custom integrations", types: [5] },
 ] as const
 const TYPE_ORDER: number[] = PROVIDER_TYPE_GROUPS.flatMap((group) => [...group.types])
@@ -287,6 +288,17 @@ const testEndpointFor = (baseUrl: string, apiType: string, testModel: string, ty
     const host = base.replace(/\/v1$/, "")
     if (modelType === "video") return `${host}/v1/videos/generations`
     if (modelType === "audio" || modelType === "music") return `${host}/v1/audio/generations`
+    return `${host}/v1/images/generations`
+  }
+  if (type === 23) { // TokenRouter: unified video/image/speech/chat gateway
+    const host = base.replace(/\/v1$/, "")
+    if (modelType === "chat") return `${host}/v1/${apiType === "anthropic" ? "messages" : "chat/completions"}`
+    if (modelType === "video") {
+      return testModel.toLowerCase().startsWith("kling")
+        ? `${host}/v1/video/generate`
+        : `${host}/v1/videos`
+    }
+    if (modelType === "audio") return `${host}/v1/audio/speech`
     return `${host}/v1/images/generations`
   }
   if (type === 9 && (modelType === "audio" || modelType === "music")) { // MiniMax native media APIs

@@ -948,7 +948,7 @@ func TestReplicateImageField(t *testing.T) {
 func TestVideoProviderCoverage(t *testing.T) {
 	// Every provider a video model can be configured on must implement both
 	// the generation and the submit-only (connectivity test) interface.
-	for _, provider := range []Provider{&FalProvider{}, &KieProvider{}, &APIMartProvider{}, &ReplicateProvider{}, &YirProvider{}} {
+	for _, provider := range []Provider{&FalProvider{}, &KieProvider{}, &APIMartProvider{}, &ReplicateProvider{}, &YirProvider{}, &TokenRouterProvider{}} {
 		if _, ok := provider.(VideoProvider); !ok {
 			t.Errorf("%T does not implement VideoProvider", provider)
 		}

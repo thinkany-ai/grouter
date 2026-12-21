@@ -27,13 +27,15 @@ const (
 	ProviderTypeElevenLabs = 14
 	// Provider types 15..21 belonged to retired service/runtime integrations
 	// and remain reserved so legacy database rows stay excluded from models.
-	ProviderTypeYir = 22
+	ProviderTypeYir         = 22
+	ProviderTypeTokenRouter = 23
 )
 
 // IsModelProviderType reports whether a provider kind belongs in the model catalog.
 func IsModelProviderType(providerType int) bool {
 	return (providerType >= ProviderTypeOpenAI && providerType <= ProviderTypeElevenLabs) ||
-		providerType == ProviderTypeYir
+		providerType == ProviderTypeYir ||
+		providerType == ProviderTypeTokenRouter
 }
 
 // API types (wire protocol)
@@ -255,6 +257,8 @@ func (p *Provider) DefaultBaseURL() string {
 		return "https://api.elevenlabs.io"
 	case ProviderTypeYir:
 		return "https://gateway.yir.ai"
+	case ProviderTypeTokenRouter:
+		return "https://api.tokenrouter.cheap"
 	default:
 		return p.BaseURL
 	}
@@ -357,6 +361,8 @@ func ProviderTypeName(t int) string {
 		return "ElevenLabs"
 	case ProviderTypeYir:
 		return "Yir"
+	case ProviderTypeTokenRouter:
+		return "TokenRouter"
 	default:
 		return "Unknown"
 	}

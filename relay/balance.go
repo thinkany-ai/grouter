@@ -48,6 +48,8 @@ func FetchBalance(p *model.Provider) (*Balance, error) {
 		return elevenLabsBalance(p)
 	case model.ProviderTypeYir:
 		return yirBalance(p)
+	case model.ProviderTypeTokenRouter:
+		return tokenRouterBalance(p)
 	case model.ProviderTypeCustom, model.ProviderTypeOpenAI, model.ProviderTypeAnthropic:
 		if isOfficialHost(p.DefaultBaseURL()) {
 			return nil, &ErrBalanceUnsupported{"the official API does not report a balance to API keys"}
@@ -233,6 +235,52 @@ func yirBalance(p *model.Provider) (*Balance, error) {
 		unit = "USD"
 	}
 	return &Balance{Value: value, Unit: unit}, nil
+}
+
+// tokenRouterBalance: GET /v1/credits → remaining USD credits (supporting both
+// OpenRouter-style {"data":{"total_credits":...,"total_usage":...}} and direct
+// remaining/balance fields).
+func tokenRouterBalance(p *model.Provider) (*Balance, error) {
+	type creditFields struct {
+		Remaining    *float64 `json:"remaining"`
+		Balance      *float64 `json:"balance"`
+		TotalCredits *float64 `json:"total_credits"`
+		TotalUsage   *float64 `json:"total_usage"`
+	}
+	var res struct {
+		creditFields
+		Data *creditFields `json:"data"`
+	}
+	endpoint := apiEndpointURL(p.DefaultBaseURL(), "/v1/credits")
+	if _, err := getBalanceJSON(endpoint, bearer(p.Key), &res); err != nil {
+		return nil, err
+	}
+	extract := func(f *creditFields) (float64, bool) {
+		if f == nil {
+			return 0, false
+		}
+		if f.Remaining != nil {
+			return *f.Remaining, true
+		}
+		if f.Balance != nil {
+			return *f.Balance, true
+		}
+		if f.TotalCredits != nil {
+			used := 0.0
+			if f.TotalUsage != nil {
+				used = *f.TotalUsage
+			}
+			return *f.TotalCredits - used, true
+		}
+		return 0, false
+	}
+	if value, ok := extract(res.Data); ok {
+		return &Balance{Value: value, Unit: "USD"}, nil
+	}
+	if value, ok := extract(&res.creditFields); ok {
+		return &Balance{Value: value, Unit: "USD"}, nil
+	}
+	return nil, errors.New("TokenRouter returned no balance")
 }
 
 // newAPIBalance reads the OpenAI-legacy billing endpoints new-api / one-api

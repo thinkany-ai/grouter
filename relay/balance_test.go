@@ -72,6 +72,14 @@ func TestFetchBalance(t *testing.T) {
 			value:  42.75, unit: "USD",
 		},
 		{
+			name: "tokenrouter credits balance",
+			provider: func(base string) model.Provider {
+				return model.Provider{Type: model.ProviderTypeTokenRouter, Key: "k", BaseURL: base}
+			},
+			routes: map[string]string{"/v1/credits": `{"data":{"total_credits":100.0,"total_usage":18.25}}`},
+			value:  81.75, unit: "USD",
+		},
+		{
 			name: "new-api gateway: total quota minus usage in cents",
 			provider: func(base string) model.Provider {
 				return model.Provider{Type: model.ProviderTypeCustom, Key: "k", BaseURL: base + "/v1"}
