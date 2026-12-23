@@ -247,17 +247,25 @@ func falBuildVideoRequest(req *VideoRequest) (upstreamModel string, body []byte,
 		canonical[sourceField] = sourceValue
 	}
 	applyVideoLastFrameParam(canonical, req, "end_image_url")
-	imageField, audioField, videoField := "reference_image_urls", "reference_audio_urls", "reference_video_urls"
-	// Seedance's reference endpoint uses different names from MiniMax.
-	// Choose defaults from the resolved upstream endpoint, not the public
-	// gateway alias; explicit adapter directives still take precedence.
-	if strings.Trim(upstreamModel, "/") == "bytedance/seedance-2.5/reference-to-video" {
-		imageField, audioField, videoField = "image_urls", "audio_urls", "video_urls"
-	}
+	imageField, audioField, videoField := falReferenceFields(upstreamModel)
 	applyVideoReferenceParams(canonical, req, imageField, audioField, videoField)
 	applyCommonVideoParams(canonical, req)
 	body = mergeExtraParams(body, canonical)
 	return upstreamModel, mergeExtraParams(body, req.ExtraParams), nil
+}
+
+// falReferenceFields picks the default reference-to-video field names from
+// the resolved fal upstream endpoint (not the public gateway alias). Seedance
+// reference endpoints (e.g. bytedance/seedance-2.0/us/reference-to-video,
+// bytedance/seedance-2.5/reference-to-video, bytedance/seedance-2.6/reference-to-video)
+// use image_urls/audio_urls/video_urls instead of reference_*_urls. Explicit
+// adapter directives in extra_params still take precedence.
+func falReferenceFields(upstreamModel string) (imageField, audioField, videoField string) {
+	normalized := strings.ToLower(strings.Trim(upstreamModel, "/"))
+	if strings.Contains(normalized, "bytedance/seedance") && strings.HasSuffix(normalized, "/reference-to-video") {
+		return "image_urls", "audio_urls", "video_urls"
+	}
+	return "reference_image_urls", "reference_audio_urls", "reference_video_urls"
 }
 
 // falDurationValue renders the clip length the way a model's schema expects

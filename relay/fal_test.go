@@ -149,9 +149,12 @@ func TestFalReferenceFieldsThroughGateway(t *testing.T) {
 		name, endpoint, extras string
 		fields                 [3]string
 	}{
-		{"seedance", "bytedance/seedance-2.5/reference-to-video", "", [3]string{"image_urls", "audio_urls", "video_urls"}},
+		{"seedance 2.5", "bytedance/seedance-2.5/reference-to-video", "", [3]string{"image_urls", "audio_urls", "video_urls"}},
+		{"seedance 2.6", "bytedance/seedance-2.6/reference-to-video", "", [3]string{"image_urls", "audio_urls", "video_urls"}},
+		{"seedance 2.0 regional", "bytedance/seedance-2.0/us/reference-to-video", "", [3]string{"image_urls", "audio_urls", "video_urls"}},
+		{"happy-wan", "alibaba/happy-wan/reference-to-video", "", [3]string{"reference_image_urls", "reference_audio_urls", "reference_video_urls"}},
 		{"minimax", "minimax/h3-max/reference-to-video", "", [3]string{"reference_image_urls", "reference_audio_urls", "reference_video_urls"}},
-		{"configured override", "bytedance/seedance-2.5/reference-to-video", `{"reference_image_field":"custom_images","reference_audio_field":"custom_audio","reference_video_field":"custom_videos"}`, [3]string{"custom_images", "custom_audio", "custom_videos"}},
+		{"configured override", "bytedance/seedance-2.6/reference-to-video", `{"reference_image_field":"custom_images","reference_audio_field":"custom_audio","reference_video_field":"custom_videos"}`, [3]string{"custom_images", "custom_audio", "custom_videos"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := &VideoRequest{Model: "public-alias", Prompt: "same performers", Seconds: 5,
